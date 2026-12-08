@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using OutWit.Communication.Client;
 using OutWit.Communication.Interfaces;
+using OutWit.Communication.Security;
 
 namespace OutWit.Communication.Client.DependencyInjection
 {
@@ -73,18 +74,19 @@ namespace OutWit.Communication.Client.DependencyInjection
         #region Encryption
 
         /// <summary>
-        /// Configures the encryptor by resolving <typeparamref name="TEncryptor"/> from the service provider.
+        /// Uses the secure-channel provider <typeparamref name="TProvider"/> resolved from the
+        /// service provider, e.g. a custom one.
         /// </summary>
-        /// <typeparam name="TEncryptor">The encryptor type to resolve.</typeparam>
+        /// <typeparam name="TProvider">The provider type to resolve.</typeparam>
         /// <param name="context">The client builder context.</param>
         /// <returns>The client builder context for chaining.</returns>
-        public static WitClientBuilderContext WithEncryptor<TEncryptor>(this WitClientBuilderContext context)
-            where TEncryptor : IEncryptorClient
+        public static WitClientBuilderContext WithSecurity<TProvider>(this WitClientBuilderContext context)
+            where TProvider : ISecureChannelClient
         {
             if (context == null)
                 throw new ArgumentNullException(nameof(context));
 
-            context.Encryptor = context.ServiceProvider.GetRequiredService<TEncryptor>();
+            context.Security = context.ServiceProvider.GetRequiredService<TProvider>();
             return context;
         }
 

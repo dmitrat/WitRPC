@@ -1,3 +1,7 @@
+using OutWit.Communication.Security;
+using OutWit.Communication.Security.Aead;
+using OutWit.Communication.Security.Plain;
+using OutWit.Communication.Security.Pq;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -14,7 +18,6 @@ using OutWit.Communication.Serializers;
 using OutWit.Communication.Server;
 using OutWit.Communication.Server.Authorization;
 using OutWit.Communication.Server.Callbacks;
-using OutWit.Communication.Server.Encryption;
 using OutWit.Communication.Tests.Mock.Transports;
 
 namespace OutWit.Communication.Tests.Connections
@@ -400,7 +403,7 @@ namespace OutWit.Communication.Tests.Connections
 
             var server = new WitServer(
                 factory,
-                new EncryptorServerFactory<EncryptorServerPlain>(),
+                new ISecureChannelServer[] { new SecureChannelServerPlain() },
                 new AccessTokenValidatorPlain(),
                 new MessageSerializerJson(),
                 messageSerializer,
@@ -450,10 +453,11 @@ namespace OutWit.Communication.Tests.Connections
             {
                 var transport = Factory.Connect();
 
-                transport.RaiseDataReceived(Frame(WitMessageType.Initialization, new WitRequestInitialization
+                transport.RaiseDataReceived(MessageSerializer.Serialize(new WitMessage
                 {
-                    PublicKey = new byte[] { 1, 2, 3 },
-                    ProtocolVersion = WitProtocol.VERSION
+                    Id = Guid.NewGuid(),
+                    Type = WitMessageType.Initialization,
+                    Data = new HandshakeFrame(HandshakeFrameKind.Hello, SecureChannelIds.PLAIN, Array.Empty<byte>()).Encode()
                 }));
                 transport.RaiseDataReceived(Frame(WitMessageType.Authorization, new WitRequestAuthorization { Token = string.Empty }));
 

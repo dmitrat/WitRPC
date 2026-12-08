@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -13,6 +14,8 @@ using OutWit.Communication.Responses;
 using OutWit.Communication.Server.Authorization;
 using OutWit.Communication.Server.Callbacks;
 using OutWit.Communication.Server.Connections;
+using OutWit.Communication.Server.Security;
+using OutWit.Communication.Security;
 using OutWit.Communication.Utils;
 
 namespace OutWit.Communication.Server
@@ -27,25 +30,54 @@ namespace OutWit.Communication.Server
 
         private readonly CallbackDeliveryOptions m_callbackDelivery;
 
+        private readonly ServerSecurityGate m_securityGate;
+
         private bool m_isDisposed;
 
         #endregion
 
         #region Constructors
 
-        public WitServer(ITransportServerFactory transportFactory, IEncryptorServerFactory encryptorFactory,
+        public WitServer(ITransportServerFactory transportFactory, IReadOnlyList<ISecureChannelServer> securityProviders,
             IAccessTokenValidator tokenValidator, IMessageSerializer parametersSerializer, IMessageSerializer messageSerializer,
             IRequestProcessor requestProcessor, IDiscoveryServer? discoveryServer,
             ILogger? logger, TimeSpan? timeout, string? name, string? description, int maxConcurrentRequests = int.MaxValue,
             TimeSpan? handshakeTimeout = null)
-            : this(transportFactory, encryptorFactory, tokenValidator, parametersSerializer, messageSerializer, requestProcessor,
+            : this(transportFactory, securityProviders, false, tokenValidator, parametersSerializer, messageSerializer, requestProcessor,
                 discoveryServer, logger, timeout, name, description, maxConcurrentRequests, handshakeTimeout, null)
         {
         }
 
         /// <param name="callbackDelivery">How callbacks are delivered (targeting mode, per-connection
         /// bounds, overflow policy); null for the defaults, which reproduce the pre-3.2 behaviour.</param>
-        public WitServer(ITransportServerFactory transportFactory, IEncryptorServerFactory encryptorFactory,
+        public WitServer(ITransportServerFactory transportFactory, IReadOnlyList<ISecureChannelServer> securityProviders,
+            IAccessTokenValidator tokenValidator, IMessageSerializer parametersSerializer, IMessageSerializer messageSerializer,
+            IRequestProcessor requestProcessor, IDiscoveryServer? discoveryServer,
+            ILogger? logger, TimeSpan? timeout, string? name, string? description, int maxConcurrentRequests,
+            TimeSpan? handshakeTimeout, CallbackDeliveryOptions? callbackDelivery)
+            : this(transportFactory, securityProviders, false, tokenValidator, parametersSerializer, messageSerializer, requestProcessor,
+                discoveryServer, logger, timeout, name, description, maxConcurrentRequests, handshakeTimeout, callbackDelivery)
+        {
+        }
+
+        /// <param name="transportFactory">Accepts the connections.</param>
+        /// <param name="securityProviders">The secure-channel providers the server accepts, routed by id.</param>
+        /// <param name="allowLegacyProtocol3">Whether 3.x clients are still accepted (PROTOCOL-4.md, section 5).</param>
+        /// <param name="tokenValidator">Validates the clients' tokens.</param>
+        /// <param name="parametersSerializer">Serializes call parameters.</param>
+        /// <param name="messageSerializer">Serializes messages.</param>
+        /// <param name="requestProcessor">Dispatches requests to the service.</param>
+        /// <param name="discoveryServer">Announces the server, or null.</param>
+        /// <param name="logger">The logger, or null.</param>
+        /// <param name="timeout">The send timeout, or null.</param>
+        /// <param name="name">The server's name, or null.</param>
+        /// <param name="description">The server's description, or null.</param>
+        /// <param name="maxConcurrentRequests">The most service methods run at once.</param>
+        /// <param name="handshakeTimeout">How long a client has to finish the handshake.</param>
+        /// <param name="callbackDelivery">How callbacks are delivered (targeting mode, per-connection
+        /// bounds, overflow policy); null for the defaults, which reproduce the pre-3.2 behaviour.</param>
+        public WitServer(ITransportServerFactory transportFactory, IReadOnlyList<ISecureChannelServer> securityProviders,
+            bool allowLegacyProtocol3,
             IAccessTokenValidator tokenValidator, IMessageSerializer parametersSerializer, IMessageSerializer messageSerializer,
             IRequestProcessor requestProcessor, IDiscoveryServer? discoveryServer,
             ILogger? logger, TimeSpan? timeout, string? name, string? description, int maxConcurrentRequests,
@@ -54,8 +86,9 @@ namespace OutWit.Communication.Server
             m_callbackDelivery = callbackDelivery ?? new CallbackDeliveryOptions();
             m_callbackDelivery.Validate();
 
+            m_securityGate = new ServerSecurityGate(securityProviders, allowLegacyProtocol3, messageSerializer, logger);
+
             TransportFactory = transportFactory;
-            EncryptorFactory = encryptorFactory;
             ParametersSerializer = parametersSerializer;
             MessageSerializer = messageSerializer;
             TokenValidator = tokenValidator;
@@ -127,93 +160,6 @@ namespace OutWit.Communication.Server
 
         #region Handshake
 
-        private WitMessage ProcessInitialization(ConnectionInfo connection, WitMessage message, out bool refused)
-        {
-            refused = false;
-
-            if (message.Data == null)
-                return message.With(x => x.Data = null);
-
-            WitRequestInitialization? request;
-            try
-            {
-                request = MessageSerializer.Deserialize<WitRequestInitialization>(message.Data);
-            }
-            catch (Exception)
-            {
-                request = null;
-            }
-
-            if (request == null)
-            {
-                // An unreadable initialization payload is, in practice, a pre-3.0
-                // client whose layout this build no longer parses. Refuse in the
-                // open so a newer client would at least see why; an old one fails
-                // fast instead of hanging on a silent close.
-                Logger?.LogWarning(
-                    "Unreadable initialization from client {ClientId}: most likely a pre-protocol-{Version} client; refusing",
-                    connection.Id, WitProtocol.VERSION);
-
-                refused = true;
-                return message.With(x => x.Data = MessageSerializer.Serialize(
-                    RefuseInitialization($"Cannot read the initialization request; the server speaks protocol {WitProtocol.VERSION}")));
-            }
-
-            if (request.ProtocolVersion != WitProtocol.VERSION)
-            {
-                Logger?.LogWarning(
-                    "Protocol mismatch for client {ClientId}: client speaks {ClientVersion}, server speaks {ServerVersion}; refusing",
-                    connection.Id, request.ProtocolVersion, WitProtocol.VERSION);
-
-                refused = true;
-
-                var refusal = MessageSerializer.Serialize(
-                    RefuseInitialization($"Protocol mismatch: client {request.ProtocolVersion}, server {WitProtocol.VERSION}"));
-
-                // Encrypted for the client when it offered a key, so the same
-                // decrypt path every accepted handshake uses can read the reason.
-                if (request.PublicKey != null)
-                    refusal = connection.Encryptor.EncryptForClient(refusal, request.PublicKey).GetAwaiter().GetResult();
-
-                return message.With(x => x.Data = refusal);
-            }
-
-            if (request.PublicKey == null)
-                return message.With(x => x.Data = null);
-
-            try
-            {
-                var response = new WitResponseInitialization
-                {
-                    SymmetricKey = connection.Encryptor.GetSymmetricKey(),
-                    Vector = connection.Encryptor.GetVector(),
-                    ProtocolVersion = WitProtocol.VERSION
-                };
-
-                byte[] responseBytes = connection.Encryptor
-                    .EncryptForClient(MessageSerializer.Serialize(response), request.PublicKey)
-                    .GetAwaiter().GetResult();
-
-                connection.State = ConnectionState.Initialized;
-
-                return message.With(x => x.Data = responseBytes);
-            }
-            catch (Exception e)
-            {
-                Logger?.LogError(e, $"Error during initialization");
-                return message.With(x => x.Data = null);
-            }
-        }
-
-        private static WitResponseInitialization RefuseInitialization(string reason)
-        {
-            return new WitResponseInitialization
-            {
-                ProtocolVersion = WitProtocol.VERSION,
-                ErrorMessage = reason
-            };
-        }
-
         private WitMessage ProcessAuthorization(ConnectionInfo connection, WitMessage message)
         {
             if (message.Data == null)
@@ -273,7 +219,7 @@ namespace OutWit.Communication.Server
         private ConnectionContext CreateContext(ConnectionInfo connection)
         {
             return new ConnectionContext(connection.Id, Id, Name, TransportFactory.Options.Transport,
-                connection.Principal, connection.AuthorizedAtUtc);
+                connection.Principal, connection.AuthorizedAtUtc, connection.Security);
         }
 
         private async Task<WitMessage> ProcessMessage(ConnectionInfo connection, WitMessage message)
@@ -336,22 +282,33 @@ namespace OutWit.Communication.Server
             return message.With(x => x.Data = responseBytes);
         }
 
+        /// <summary>
+        /// Seals an outgoing message with the connection's session. Handshake messages travel
+        /// as they are; everything else needs an established session.
+        /// </summary>
         private async Task<WitMessage> Encrypt(ConnectionInfo connection, WitMessage message)
         {
-            if (message.Type == WitMessageType.Initialization || message.Data == null)
+            if (message.Type == WitMessageType.Initialization)
                 return message;
 
-            var data = await connection.Encryptor.Encrypt(message.Data);
+            var session = connection.Session
+                          ?? throw new WitExceptionEncryption("No secure session to send this message with");
+
+            var data = await session.SealAsync(message.Type, message.Id, message.Data, CancellationToken.None).ConfigureAwait(false);
 
             return message.With(x => x.Data = data);
         }
 
+        /// <summary>
+        /// Opens an incoming message with the connection's session; throws when it fails, and
+        /// the caller closes the connection.
+        /// </summary>
         private async Task<WitMessage> Decrypt(ConnectionInfo connection, WitMessage message)
         {
-            if (message.Type == WitMessageType.Initialization || message.Data == null)
-                return message;
+            var session = connection.Session
+                          ?? throw new WitExceptionEncryption("A message arrived before the secure session");
 
-            var data = await connection.Encryptor.Decrypt(message.Data);
+            var data = await session.OpenAsync(message.Type, message.Id, message.Data, CancellationToken.None).ConfigureAwait(false);
 
             return message.With(x => x.Data = data);
         }
@@ -475,32 +432,39 @@ namespace OutWit.Communication.Server
             if (message == null || message.Type == WitMessageType.Unknown)
                 return true;
 
-            var decrypted = await Decrypt(connection, message);
+            if (message.Type == WitMessageType.Initialization)
+            {
+                var (reply, close) = await m_securityGate.HandleAsync(connection, message).ConfigureAwait(false);
+
+                if (reply != null)
+                    await SendMessageAsync(connection, reply).ConfigureAwait(false);
+
+                if (!close)
+                    return true;
+
+                CloseConnection(connection);
+                return false;
+            }
+
+            if (!connection.IsInitialized)
+            {
+                CloseConnection(connection, $"{message.Type} before the secure session was established");
+                return false;
+            }
+
+            WitMessage decrypted;
+            try
+            {
+                decrypted = await Decrypt(connection, message).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                CloseConnection(connection, $"a record failed to open: {e.Message}");
+                return false;
+            }
 
             switch (message.Type)
             {
-                case WitMessageType.Initialization:
-                    if (connection.IsInitialized && connection.CanReinitialize)
-                        connection.Reinitialize();
-
-                    if (connection.IsInitialized)
-                    {
-                        Logger?.LogWarning("Out-of-order initialization from client {ClientId}; closing", connection.Id);
-                        CloseConnection(connection);
-                        return false;
-                    }
-
-                    var initReply = ProcessInitialization(connection, decrypted, out bool refusedInit);
-                    await SendMessageAsync(connection, initReply);
-
-                    if (refusedInit)
-                    {
-                        CloseConnection(connection);
-                        return false;
-                    }
-
-                    return true;
-
                 case WitMessageType.Authorization:
                     if (connection.State != ConnectionState.Initialized)
                     {
@@ -657,8 +621,8 @@ namespace OutWit.Communication.Server
             // Keep this fast and subscribe promptly: the transport is already
             // reading, and any work done before the Callback subscription is a
             // window in which a fast client's first frame is delivered to nobody.
-            // The encryptor is built lazily on the processing loop for that reason.
-            var connection = new ConnectionInfo(transport, EncryptorFactory);
+            // The session is only built by the handshake, on the processing loop.
+            var connection = new ConnectionInfo(transport);
             connection.AttachOutbox(new ConnectionOutbox(
                 connection.Id,
                 message => WriteMessageAsync(connection, message),
@@ -757,8 +721,6 @@ namespace OutWit.Communication.Server
 
         private ITransportServerFactory TransportFactory { get; }
 
-        private IEncryptorServerFactory EncryptorFactory { get; }
-
         private IMessageSerializer ParametersSerializer { get; }
 
         private IMessageSerializer MessageSerializer { get; }
@@ -780,6 +742,11 @@ namespace OutWit.Communication.Server
         public Guid Id { get; }
 
         public IServerOptions Options => TransportFactory.Options;
+
+        /// <summary>
+        /// The secure-channel providers this server accepts.
+        /// </summary>
+        public IReadOnlyList<ISecureChannelServer> SecurityProviders => m_securityGate.Providers;
 
         /// <summary>
         /// How this server delivers callbacks (see <see cref="CallbackDeliveryOptions"/>).

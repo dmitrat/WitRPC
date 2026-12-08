@@ -2,6 +2,7 @@ using System;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using OutWit.Communication.Interfaces;
+using OutWit.Communication.Security;
 using OutWit.Communication.Server;
 
 namespace OutWit.Communication.Server.DependencyInjection
@@ -73,18 +74,20 @@ namespace OutWit.Communication.Server.DependencyInjection
         #region Encryption
 
         /// <summary>
-        /// Configures the encryptor factory by resolving <typeparamref name="TEncryptorFactory"/> from the service provider.
+        /// Accepts exactly the secure-channel provider <typeparamref name="TProvider"/> resolved
+        /// from the service provider, e.g. a custom one.
         /// </summary>
-        /// <typeparam name="TEncryptorFactory">The encryptor factory type to resolve.</typeparam>
+        /// <typeparam name="TProvider">The provider type to resolve.</typeparam>
         /// <param name="context">The server builder context.</param>
         /// <returns>The server builder context for chaining.</returns>
-        public static WitServerBuilderContext WithEncryptor<TEncryptorFactory>(this WitServerBuilderContext context)
-            where TEncryptorFactory : IEncryptorServerFactory
+        public static WitServerBuilderContext WithSecurity<TProvider>(this WitServerBuilderContext context)
+            where TProvider : ISecureChannelServer
         {
             if (context == null)
                 throw new ArgumentNullException(nameof(context));
 
-            context.EncryptorFactory = context.ServiceProvider.GetRequiredService<TEncryptorFactory>();
+            context.SecurityProviders.Clear();
+            context.SecurityProviders.Add(context.ServiceProvider.GetRequiredService<TProvider>());
             return context;
         }
 

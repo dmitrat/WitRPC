@@ -1,11 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk.Razor">
 
 	<PropertyGroup>
-		<TargetFrameworks>net10.0;net9.0;net8.0;net7.0;net6.0</TargetFrameworks>
+		<TargetFrameworks>net11.0;net10.0;net9.0;net8.0</TargetFrameworks>
 		<ImplicitUsings>enable</ImplicitUsings>
 
-		<Version>3.1.1</Version>
-		<Description>Blazor WebAssembly channel factory for WitRPC communication over WebSocket with RSA/AES encryption via the Web Crypto API.</Description>
+		<Version>4.0.0</Version>
+		<Description>Blazor WebAssembly channel factory for WitRPC communication over WebSocket, with the post-quantum pq-hybrid handshake in managed code and AES-256-GCM through the Web Crypto API.</Description>
 		<PackageTags>OutWit;Communication;WitRPC;Client;Blazor;WebSocket;Encryption;WASM</PackageTags>
 		<RepositoryUrl>https://github.com/dmitrat/WitRPC/tree/main/Communication/OutWit.Communication.Client.Blazor</RepositoryUrl>
 	</PropertyGroup>
@@ -14,7 +14,7 @@
 		<SupportedPlatform Include="browser" />
 	</ItemGroup>
 
-	<ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+	<ItemGroup Condition="'$(TargetFramework)' == 'net10.0' or '$(TargetFramework)' == 'net11.0'">
 		<PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" />
 		<PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.Authentication" />
 	</ItemGroup>
@@ -29,14 +29,8 @@
 		<PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.Authentication" />
 	</ItemGroup>
 
-	<ItemGroup Condition="'$(TargetFramework)' == 'net7.0'">
-		<PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" />
-		<PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.Authentication" />
-	</ItemGroup>
-
-	<ItemGroup Condition="'$(TargetFramework)' == 'net6.0'">
-		<PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" />
-		<PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.Authentication" />
+	<ItemGroup>
+		<None Include="buildTransitive\OutWit.Communication.Client.Blazor.props" Pack="true" PackagePath="build;buildTransitive" />
 	</ItemGroup>
 
 	<ItemGroup>

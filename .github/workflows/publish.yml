@@ -29,11 +29,9 @@ on:
           - OutWit.Communication.Client.DynamicProxy
           - OutWit.Communication.Client.DependencyInjection
           - OutWit.Communication.Client.HealthChecks
-          - OutWit.Communication.Client.Encryption.BouncyCastle
           - OutWit.Communication.Client.Blazor
           # Server Extensions
           - OutWit.Communication.Server.DependencyInjection
-          - OutWit.Communication.Server.Encryption.BouncyCastle
           # Serializer plugins (client + server)
           - OutWit.Communication.Serializers.MessagePack
           - OutWit.Communication.Serializers.ProtoBuf
@@ -81,11 +79,10 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: |
-            6.0.x
-            7.0.x
             8.0.x
             9.0.x
             10.0.x
+            11.0.x
 
       - name: Cache NuGet
         uses: actions/cache@v4

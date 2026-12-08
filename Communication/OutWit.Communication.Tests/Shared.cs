@@ -1,3 +1,7 @@
+using OutWit.Communication.Security;
+using OutWit.Communication.Security.Aead;
+using OutWit.Communication.Security.Plain;
+using OutWit.Communication.Security.Pq;
 using System;
 using System.Collections.Generic;
 using System.Net;
@@ -5,7 +9,6 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using OutWit.Communication.Client.Authorization;
-using OutWit.Communication.Client.Encryption;
 using OutWit.Communication.Client.Pipes;
 using OutWit.Communication.Client;
 using OutWit.Communication.Client.Reconnection;
@@ -15,7 +18,6 @@ using OutWit.Communication.Serializers.MessagePack;
 using OutWit.Communication.Serializers.ProtoBuf;
 using OutWit.Communication.Server.Authorization;
 using OutWit.Communication.Server.Discovery;
-using OutWit.Communication.Server.Encryption;
 using OutWit.Communication.Server.Pipes;
 using OutWit.Communication.Server;
 using OutWit.Communication.Tests.Mock;
@@ -31,8 +33,6 @@ using OutWit.Communication.Tests.Mock.Interfaces;
 using Castle.DynamicProxy;
 using OutWit.Communication.Interceptors;
 using OutWit.Communication.Tests._Mock.Interfaces;
-using OutWit.Communication.Client.Encryption.BouncyCastle;
-using OutWit.Communication.Server.Encryption.BouncyCastle;
 
 namespace OutWit.Communication.Tests
 {
@@ -107,7 +107,7 @@ namespace OutWit.Communication.Tests
             var service = new MockService();
             
             return new WitServer(GetServerTransport(transportType, maxNumberOfClients, testName),
-                new EncryptorServerFactory<EncryptorServerGeneral>(),
+                new ISecureChannelServer[] { new SecureChannelServerPq() },
                 new AccessTokenValidatorStatic(AUTHORIZATION_TOKEN),
                 GetSerializer(serializerType),
                 new MessageSerializerMemoryPack(),
@@ -126,7 +126,7 @@ namespace OutWit.Communication.Tests
             var service = new MockService();
             
             return new WitServer(GetServerTransport(transportType, maxNumberOfClients, testName),
-                new EncryptorServerBouncyCastleFactory(),
+                new ISecureChannelServer[] { new SecureChannelServerPq(new PqServerOptions().WithAeadBackend(AeadBackendManaged.INSTANCE)) },
                 new AccessTokenValidatorStatic(AUTHORIZATION_TOKEN),
                 GetSerializer(serializerType),
                 new MessageSerializerMemoryPack(),
@@ -147,7 +147,7 @@ namespace OutWit.Communication.Tests
                 .Register<ITestChannel2>(new TestChannel2Impl());
 
             return new WitServer(GetServerTransport(transportType, maxNumberOfClients, testName),
-                new EncryptorServerFactory<EncryptorServerGeneral>(),
+                new ISecureChannelServer[] { new SecureChannelServerPq() },
                 new AccessTokenValidatorStatic(AUTHORIZATION_TOKEN),
                 GetSerializer(serializerType),
                 new MessageSerializerMemoryPack(),
@@ -164,7 +164,7 @@ namespace OutWit.Communication.Tests
         public static WitServer GetServerBasic(TransportType transportType, SerializerType serializerType, int maxNumberOfClients, string testName)
         {
             return new WitServer(GetServerTransport(transportType, maxNumberOfClients, testName),
-                new EncryptorServerFactory<EncryptorServerGeneral>(),
+                new ISecureChannelServer[] { new SecureChannelServerPq() },
                 new AccessTokenValidatorStatic(AUTHORIZATION_TOKEN),
                 GetSerializer(serializerType),
                 new MessageSerializerMemoryPack(),
@@ -181,7 +181,7 @@ namespace OutWit.Communication.Tests
         public static WitServer GetServerBasicWithHandshakeTimeout(TransportType transportType, SerializerType serializerType, int maxNumberOfClients, string testName, TimeSpan handshakeTimeout)
         {
             return new WitServer(GetServerTransport(transportType, maxNumberOfClients, testName),
-                new EncryptorServerFactory<EncryptorServerGeneral>(),
+                new ISecureChannelServer[] { new SecureChannelServerPq() },
                 new AccessTokenValidatorStatic(AUTHORIZATION_TOKEN),
                 GetSerializer(serializerType),
                 new MessageSerializerMemoryPack(),
@@ -198,7 +198,7 @@ namespace OutWit.Communication.Tests
         public static WitClient GetClient(TransportType transportType, SerializerType serializerType, string testName)
         {
             return new WitClient(GetClientTransport(transportType, testName),
-                new EncryptorClientGeneral(),
+                new SecureChannelClientPq(),
                 new AccessTokenProviderStatic(AUTHORIZATION_TOKEN),
                 GetSerializer(serializerType),
                 new MessageSerializerMemoryPack(),
@@ -208,7 +208,7 @@ namespace OutWit.Communication.Tests
         public static WitClient GetClientWithToken(TransportType transportType, SerializerType serializerType, string testName, string token)
         {
             return new WitClient(GetClientTransport(transportType, testName),
-                new EncryptorClientGeneral(),
+                new SecureChannelClientPq(),
                 new AccessTokenProviderStatic(token),
                 GetSerializer(serializerType),
                 new MessageSerializerMemoryPack(),
@@ -218,7 +218,7 @@ namespace OutWit.Communication.Tests
         public static WitClient GetClientWithBouncyCastle(TransportType transportType, SerializerType serializerType, string testName)
         {
             return new WitClient(GetClientTransport(transportType, testName),
-                new EncryptorClientBouncyCastle(),
+                new SecureChannelClientPq(new PqClientOptions().WithAeadBackend(AeadBackendManaged.INSTANCE)),
                 new AccessTokenProviderStatic(AUTHORIZATION_TOKEN),
                 GetSerializer(serializerType), 
                 new MessageSerializerMemoryPack(),
@@ -235,7 +235,7 @@ namespace OutWit.Communication.Tests
             configureReconnection(reconnectionOptions);
 
             return new WitClient(GetClientTransport(transportType, testName),
-                new EncryptorClientGeneral(),
+                new SecureChannelClientPq(),
                 new AccessTokenProviderStatic(AUTHORIZATION_TOKEN),
                 GetSerializer(serializerType), 
                 new MessageSerializerMemoryPack(),

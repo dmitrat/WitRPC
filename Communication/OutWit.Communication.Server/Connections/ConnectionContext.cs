@@ -1,6 +1,7 @@
 using System;
 using System.Security.Claims;
 using System.Threading;
+using OutWit.Communication.Security;
 
 namespace OutWit.Communication.Server.Connections
 {
@@ -24,7 +25,21 @@ namespace OutWit.Communication.Server.Connections
 
         public ConnectionContext(Guid connectionId, Guid serverId, string? serverName, string transport,
             ClaimsPrincipal? principal, DateTimeOffset authorizedAtUtc)
+            : this(connectionId, serverId, serverName, transport, principal, authorizedAtUtc, null)
         {
+        }
+
+        /// <param name="connectionId">The connection the request arrived on.</param>
+        /// <param name="serverId">The server that accepted it.</param>
+        /// <param name="serverName">That server's name, if any.</param>
+        /// <param name="transport">The transport name.</param>
+        /// <param name="principal">The principal established at authorization, if any.</param>
+        /// <param name="authorizedAtUtc">When the connection authorized.</param>
+        /// <param name="security">What the connection's secure session negotiated, if established.</param>
+        public ConnectionContext(Guid connectionId, Guid serverId, string? serverName, string transport,
+            ClaimsPrincipal? principal, DateTimeOffset authorizedAtUtc, SessionSecurityInfo? security)
+        {
+            Security = security;
             ConnectionId = connectionId;
             ServerId = serverId;
             ServerName = serverName;
@@ -97,6 +112,13 @@ namespace OutWit.Communication.Server.Connections
         /// When the connection authorized; <see cref="DateTimeOffset.MinValue"/> during the handshake.
         /// </summary>
         public DateTimeOffset AuthorizedAtUtc { get; }
+
+        /// <summary>
+        /// What the connection's secure session negotiated: provider, suite, whether it is a
+        /// legacy protocol-3 session. A service can refuse work on a connection that does not
+        /// meet its own policy.
+        /// </summary>
+        public SessionSecurityInfo? Security { get; }
 
         #endregion
 

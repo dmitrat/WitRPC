@@ -1,3 +1,8 @@
+using System.Linq;
+using OutWit.Communication.Security;
+using OutWit.Communication.Security.Aead;
+using OutWit.Communication.Security.Plain;
+using OutWit.Communication.Security.Pq;
 using System;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -6,7 +11,6 @@ using OutWit.Communication.Server;
 using OutWit.Communication.Server.Authorization;
 using OutWit.Communication.Server.DependencyInjection;
 using OutWit.Communication.Server.DependencyInjection.Interfaces;
-using OutWit.Communication.Server.Encryption;
 using OutWit.Communication.Server.Pipes;
 using OutWit.Communication.Server.Pipes.Utils;
 using OutWit.Communication.Tests.Mock;
@@ -94,20 +98,20 @@ namespace OutWit.Communication.Tests.DependencyInjection
 
         #endregion
 
-        #region WithEncryptor Tests
+        #region WithSecurity Tests
 
         [Test]
-        public void WithEncryptorResolvesFromServiceProviderTest()
+        public void WithSecurityResolvesFromServiceProviderTest()
         {
             var services = new ServiceCollection();
-            services.AddSingleton<IEncryptorServerFactory>(new EncryptorServerFactory<EncryptorServerPlain>());
+            services.AddSingleton<ISecureChannelServer>(new SecureChannelServerPq());
             var provider = services.BuildServiceProvider();
             var context = new WitServerBuilderContext(provider);
 
-            var result = context.WithEncryptor<IEncryptorServerFactory>();
+            var result = context.WithSecurity<ISecureChannelServer>();
 
             Assert.That(result, Is.SameAs(context));
-            Assert.That(context.EncryptorFactory, Is.Not.Null);
+            Assert.That(context.SecurityProviders.Single(), Is.InstanceOf<SecureChannelServerPq>());
         }
 
         #endregion
@@ -188,19 +192,19 @@ namespace OutWit.Communication.Tests.DependencyInjection
             var services = new ServiceCollection();
             services.AddLogging();
             services.AddSingleton<IAccessTokenValidator>(new AccessTokenValidatorStatic("chain-token"));
-            services.AddSingleton<IEncryptorServerFactory>(new EncryptorServerFactory<EncryptorServerPlain>());
+            services.AddSingleton<ISecureChannelServer>(new SecureChannelServerPq());
             var provider = services.BuildServiceProvider();
             var context = new WitServerBuilderContext(provider);
 
             var result = context
                 .WithLogger<ILogger<WitServerContextTests>>()
                 .WithAccessTokenValidator<IAccessTokenValidator>()
-                .WithEncryptor<IEncryptorServerFactory>();
+                .WithSecurity<ISecureChannelServer>();
 
             Assert.That(result, Is.SameAs(context));
             Assert.That(context.Logger, Is.Not.Null);
             Assert.That(context.TokenValidator, Is.InstanceOf<AccessTokenValidatorStatic>());
-            Assert.That(context.EncryptorFactory, Is.Not.Null);
+            Assert.That(context.SecurityProviders.Single(), Is.InstanceOf<SecureChannelServerPq>());
         }
 
         #endregion

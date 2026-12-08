@@ -1,4 +1,8 @@
-﻿using System.Collections.Concurrent;
+using OutWit.Communication.Security;
+using OutWit.Communication.Security.Aead;
+using OutWit.Communication.Security.Plain;
+using OutWit.Communication.Security.Pq;
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
 using OutWit.Communication.Interfaces;
 using OutWit.Communication.Messages;
@@ -8,7 +12,6 @@ using OutWit.Communication.Responses;
 using OutWit.Communication.Serializers;
 using OutWit.Communication.Server;
 using OutWit.Communication.Server.Authorization;
-using OutWit.Communication.Server.Encryption;
 
 namespace OutWit.Communication.Tests.Communication
 {
@@ -124,7 +127,7 @@ namespace OutWit.Communication.Tests.Communication
         }
 
         [Test]
-        public void InitializationWithWrongProtocolVersionIsRefusedTest()
+        public void ProtocolThreeInitializationIsRefusedTest()
         {
             using var context = CreateContext();
 
@@ -134,7 +137,7 @@ namespace OutWit.Communication.Tests.Communication
                 new WitRequestInitialization
                 {
                     PublicKey = new byte[] { 1, 2, 3 },
-                    ProtocolVersion = WitProtocol.VERSION - 1
+                    ProtocolVersion = WitProtocol.LEGACY_VERSION
                 }));
 
             Assert.That(WaitUntil(() => context.Transport.SentData.Count == 1), Is.True);
@@ -142,7 +145,7 @@ namespace OutWit.Communication.Tests.Communication
             var reply = context.MessageSerializer.Deserialize<WitMessage>(context.Transport.SentData.First());
             var response = context.MessageSerializer.Deserialize<WitResponseInitialization>(reply!.Data!);
 
-            Assert.That(response!.ErrorMessage, Does.Contain("Protocol mismatch"));
+            Assert.That(response!.ErrorMessage, Does.Contain($"protocol {WitProtocol.VERSION}"));
             Assert.That(response.ProtocolVersion, Is.EqualTo(WitProtocol.VERSION));
 
             // The refused connection is closed: a later frame gets no reply and
@@ -159,8 +162,7 @@ namespace OutWit.Communication.Tests.Communication
         {
             using var context = CreateContext();
 
-            // A payload no 3.0 serializer produced -- what a pre-3.0 client's
-            // initialization looks like to this build.
+            // Neither a protocol-4 frame nor a readable protocol-3 request.
             context.Transport.RaiseDataReceived(context.MessageSerializer.Serialize(new WitMessage
             {
                 Id = Guid.NewGuid(),
@@ -173,7 +175,7 @@ namespace OutWit.Communication.Tests.Communication
             var reply = context.MessageSerializer.Deserialize<WitMessage>(context.Transport.SentData.First());
             var response = context.MessageSerializer.Deserialize<WitResponseInitialization>(reply!.Data!);
 
-            Assert.That(response!.ErrorMessage, Does.Contain("Cannot read"));
+            Assert.That(response!.ErrorMessage, Does.Contain($"protocol {WitProtocol.VERSION}"));
             Assert.That(response.ProtocolVersion, Is.EqualTo(WitProtocol.VERSION));
         }
 
@@ -201,7 +203,7 @@ namespace OutWit.Communication.Tests.Communication
 
             var server = new WitServer(
                 factory,
-                new EncryptorServerFactory<EncryptorServerPlain>(),
+                new ISecureChannelServer[] { new SecureChannelServerPlain() },
                 new AccessTokenValidatorPlain(),
                 new MessageSerializerJson(),
                 messageSerializer,
@@ -231,14 +233,13 @@ namespace OutWit.Communication.Tests.Communication
 
         private static byte[] CreateInitializationFrame(IMessageSerializer messageSerializer)
         {
-            return CreateFrame(
-                messageSerializer,
-                WitMessageType.Initialization,
-                new WitRequestInitialization
-                {
-                    PublicKey = new byte[] { 1, 2, 3 },
-                    ProtocolVersion = WitProtocol.VERSION
-                });
+            // The plain provider's Hello: an empty body.
+            return messageSerializer.Serialize(new WitMessage
+            {
+                Id = Guid.NewGuid(),
+                Type = WitMessageType.Initialization,
+                Data = new HandshakeFrame(HandshakeFrameKind.Hello, SecureChannelIds.PLAIN, Array.Empty<byte>()).Encode()
+            });
         }
 
         private static byte[] CreateRequestFrame(IMessageSerializer messageSerializer, string methodName, Guid invocationId = default)

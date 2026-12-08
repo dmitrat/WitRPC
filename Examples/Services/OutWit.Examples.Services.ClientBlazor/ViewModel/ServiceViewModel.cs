@@ -1,11 +1,12 @@
-﻿using System;
+using System;
 using Microsoft.AspNetCore.Components;
 using OutWit.Common.Aspects;
 using OutWit.Common.Logging;
 using OutWit.Communication.Client;
 using OutWit.Communication.Client.WebSocket.Utils;
 using OutWit.Examples.Contracts;
-using OutWit.Examples.Services.ClientBlazor.Encryption;
+using Microsoft.JSInterop;
+using OutWit.Communication.Client.Blazor;
 
 namespace OutWit.Examples.Services.ClientBlazor.ViewModel
 {
@@ -67,7 +68,7 @@ namespace OutWit.Examples.Services.ClientBlazor.ViewModel
                 Client = WitClientBuilder.Build(options =>
                 {
                     options.WithWebSocket($"ws://localhost:{PORT}/webSocket/");
-                    options.WithEncryptor(EncryptorClientWeb);
+                    options.WithBrowserEncryption(JsRuntime);
                     options.WithJson();
                     options.WithLogger(Logger!);
                     options.WithTimeout(TimeSpan.FromSeconds(1));
@@ -176,8 +177,6 @@ namespace OutWit.Examples.Services.ClientBlazor.ViewModel
 
         protected override async Task OnInitializedAsync()
         {
-            await EncryptorClientWeb.InitAsync();
-
             await base.OnInitializedAsync();
 
             Reconnect();
@@ -249,7 +248,7 @@ namespace OutWit.Examples.Services.ClientBlazor.ViewModel
         #region Injections
 
         [Inject]
-        public EncryptorClientWeb EncryptorClientWeb { get; private set; }
+        public IJSRuntime JsRuntime { get; private set; } = null!;
 
         #endregion
 
