@@ -7,6 +7,66 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 > **Note**: Since 2.3.1, package versions diverge per package family. Each section below lists the package versions it produced (verified against csproj `<Version>` values).
 
+## [4.0.0] - Unreleased
+
+Every package moves to 4.0.0 together: protocol 4 is a new wire protocol, and the encryption API
+is new. See [MIGRATION-4.md](MIGRATION-4.md) for the upgrade, [PROTOCOL-4.md](PROTOCOL-4.md) for
+the specification and [ROADMAP-v4.md](ROADMAP-v4.md) for the reasons.
+
+### Added
+
+- **Post-quantum key exchange (`pq-hybrid`).** `WithEncryption()` now establishes every session
+  with a hybrid key exchange standardized for TLS 1.3 (RFC 10024): ECDH on P-384 together with
+  ML-KEM-1024 (FIPS 203) by default, X25519 together with ML-KEM-768 on request. The transcript is
+  bound with SHA-384, keys come from HKDF-SHA384 with TLS 1.3 style labels, and both sides confirm
+  them with Finished MACs before any token or request is sent. No key travels on the wire.
+- **Server identity.** `PqServerOptions.WithIdentity(ServerIdentity)` signs every handshake with
+  ML-DSA-65 (FIPS 204); `PqClientOptions.RequireServerIdentity(pin)` refuses any server whose key
+  does not match. `ServerIdentity.Generate()`, `ExportPrivateKey()`, `Import(...)`, `Pin`.
+- **Secure-channel providers.** Encryption is a provider: `ISecureChannelClient` /
+  `ISecureChannelServer`, a handshake (`IClientHandshake` / `IServerHandshake`, `HandshakeStep`)
+  and a session (`ISecureSession`). Built in: `pq-hybrid`, `plain`, and the server-only
+  `legacy-3`. A server may accept several providers (`WithSecurity(a, b)`) and routes each client
+  by the id in its Hello; a refusal names the ids it accepts.
+- **Legacy acceptance.** `AllowLegacyProtocol3()` lets a 4.x server keep serving 3.x clients over
+  protocol 3 during a migration. Without it, a 3.x client is refused with a message it can display.
+- **What was negotiated.** `SessionSecurityInfo` (provider, suite, encrypted, peer authenticated
+  and by which pin, legacy, session id) as `WitClient.SecurityInfo`, `ConnectionInfo.Security` and
+  `ConnectionContext.Security`.
+- **AES-GCM backends.** `AeadBackendDotNet` (`AesGcm`), `AeadBackendManaged` (BouncyCastle, for
+  runtimes without `AesGcm`) and, in the Blazor package, `AeadBackendWebCrypto`. All produce the
+  same bytes. `WithBrowserEncryption(js)` for hand-built Blazor clients.
+- `PROTOCOL-4-vectors.json`: known-answer vectors for the key schedule and the records.
+
+### Changed
+
+- **Records.** AES-256-GCM per direction as before, but the message type and id are now
+  authenticated, the nonce is the IV XOR the counter, a message with null data is sealed too (no
+  message after the handshake travels unprotected), any failure to open closes the connection,
+  and each key seals at most 2^36 bytes or 2^32 records before a reconnect.
+- **State.** The server accepts nothing but handshake frames until the session exists, and closes
+  a connection that sends an initialization after it (a reinitializing transport starts a new
+  epoch and keeps nothing of the old one). The client sends nothing but handshake frames before
+  its session exists.
+- The protocol-3 code that `legacy-3` keeps refuses a client key it cannot parse instead of
+  sending the session key in the clear, and clears every nonce byte explicitly.
+- BouncyCastle.Cryptography is now a dependency of `OutWit.Communication`. The Blazor package
+  marks it trimmable for the app, so a published app carries about 0.7 MB of it.
+- `ConnectionState` gains `Handshaking`.
+- Microsoft.SourceLink.GitHub 10.0.404 (Microsoft.Build.Tasks.Git advisory); MessagePack 3.1.12
+  pinned in the MessagePack serializer (GHSA-qhrr-8q5h-9q3h).
+
+### Removed
+
+- `IEncryptor`, `IEncryptorClient`, `IEncryptorServer`, `IEncryptorServerFactory`, the
+  `Encryptor*General` / `Encryptor*Plain` classes, `EncryptorServerFactory<T>`,
+  `WithEncryptor(...)` (the DI `WithEncryptor<T>()` is now `WithSecurity<T>()`), `RsaUtils`,
+  `AeadCipher`, and in the Blazor package `EncryptorClientWeb`, `RSAParametersWeb` and the RSA and
+  AES-CBC functions of `cryptoInterop.js`.
+- `OutWit.Communication.Client.Encryption.BouncyCastle` and
+  `OutWit.Communication.Server.Encryption.BouncyCastle`: BouncyCastle is part of the core now.
+- The net6.0 and net7.0 targets.
+
 ## [3.2 wave: Server.WebSocket / Server.Tcp / Server.Pipes / Server.MMF / Server.Encryption.BouncyCastle / InterProcess.Agent 3.2.0, Server.DependencyInjection 3.2.2, Server.Rest 3.2.4] - 2026-09-08
 
 ### Changed

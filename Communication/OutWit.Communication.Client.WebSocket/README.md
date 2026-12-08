@@ -35,7 +35,6 @@ To use the WebSocket transport, configure the client with the WebSocket URI of t
 using OutWit.Communication.Client;
 using OutWit.Communication.Client.WebSocket;
 using OutWit.Communication.Serializers;
-using OutWit.Communication.Client.Encryption;
 
 var client = WitClientBuilder.Build(options =>
 {

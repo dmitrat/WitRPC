@@ -40,7 +40,6 @@ To use the WitRPC client, first ensure you have a matching server running (using
 using OutWit.Communication.Client;
 using OutWit.Communication.Client.Pipes;   // example transport: Named Pipes
 using OutWit.Communication.Serializers;
-using OutWit.Communication.Client.Encryption;
 
 var client = WitClientBuilder.Build(options =>
 {

@@ -159,7 +159,7 @@ The `WitClientBuilderContext` inherits from `WitClientBuilderOptions` and adds `
 | `ctx.WithLogger<T>()` | Logger instance (e.g. `ILogger<MyApp>`) |
 | `ctx.WithLogger(categoryName)` | Logger via `ILoggerFactory` |
 | `ctx.WithAccessTokenProvider<T>()` | `IAccessTokenProvider` implementation |
-| `ctx.WithEncryptor<T>()` | `IEncryptorClient` implementation |
+| `ctx.WithSecurity<T>()` | `ISecureChannelClient` implementation (a custom secure-channel provider) |
 
 This also works with typed registration and auto-connect:
 

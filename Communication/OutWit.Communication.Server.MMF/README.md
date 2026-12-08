@@ -55,7 +55,7 @@ When the server starts, it allocates a memory-mapped file of the specified size 
     
 -   You can also leverage WitRPC's token auth (`WithAccessToken`) even in this scenario; the client would need the correct token to make valid requests (an unauthorized process that just opens the MMF wouldn't have the token).
     
--   If extremely sensitive, enable `WithEncryption()` — in 3.0 this is authenticated AES-256-GCM, so another process reading the memory sees only ciphertext, and any tampering with frames is detected and rejected.
+-   If extremely sensitive, enable `WithEncryption()` — since 4.0 the session keys come from a post-quantum hybrid exchange (P-384 + ML-KEM-1024) and every message is AES-256-GCM, so another process reading the memory sees only ciphertext, and any tampering is detected and closes the connection. Both sides must choose the same option.
     
 
 **Performance:** Memory-mapped file transport can deliver very high throughput for large data exchange (since it's essentially memory copy operations). The `size` is split into the two directional regions, and a message larger than a region is chunked — so `size` is a throughput knob (fewer, larger chunks for big payloads), not a hard cap on message size. Avoid making the size excessively large as it will reserve that amount of memory.

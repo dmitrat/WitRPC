@@ -5,7 +5,7 @@
 
 WitRPC is a modern API for client-server communication designed to simplify development and provide a robust, extensible framework. It offers a seamless way to handle real-time and event-driven interactions with minimal setup, acting as a powerful alternative to traditional frameworks like WCF and SignalR.
 
-> Current versions (2026-08-29): core and transports **3.1.x** (`OutWit.Communication`, `Server`, `Client`, `Client.DynamicProxy` and the `Tcp` pair at 3.1.1), REST **3.2.3**, DependencyInjection **3.2.1**. Protocol 3 is a coordinated major: a 3.0 client needs a 3.0 server (the server refuses older clients with a readable version message). See [CHANGELOG.md](CHANGELOG.md) for what changed and the migration notes.
+> **WitRPC 4 uses post-quantum encryption.** Every encrypted connection is established with a hybrid post-quantum key exchange (P-384 + ML-KEM-1024, FIPS 203), and messages are protected with AES-256-GCM. Protocol 4 replaces the RSA handshake of 3.x; a 4.x server can keep accepting 3.x clients during a migration window. See [PROTOCOL-4.md](PROTOCOL-4.md), [MIGRATION-4.md](MIGRATION-4.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## Features
 
@@ -18,10 +18,13 @@ WitRPC is a modern API for client-server communication designed to simplify deve
   - REST — not a transport of the WitRPC protocol but a stateless HTTP + JSON **compatibility layer** with its own host (`WitServerRest`), for callers that are not WitRPC at all
 - **Composite Services**: Host multiple service interfaces on a single server, clients can request proxies for any registered interface.
 - **Security**:
-  - Authenticated message-layer encryption — AES-256-GCM per direction with an RSA handshake; tampered, replayed or reordered frames are rejected. Defence in depth: run TLS on network transports, use it as the channel protection on local ones (MMF, pipes)
-  - Cross-platform BouncyCastle encryption (works in Blazor WebAssembly)
-  - Token-based authorization
-  - Protocol version handshake — a mismatched client is refused with a readable reason
+  - **Post-quantum key exchange** — `pq-hybrid` establishes every encrypted session with a hybrid exchange standardized for TLS 1.3 (RFC 10024): P-384 + ML-KEM-1024 by default, X25519 + ML-KEM-768 on request. It protects traffic recorded today against decryption later by a quantum computer ("harvest now, decrypt later")
+  - Authenticated message-layer encryption — AES-256-GCM per direction, with the message type and id bound to every record; tampered, replayed or reordered messages close the connection
+  - Optional server identity — the server signs each handshake with ML-DSA-65 (FIPS 204), and a client that pins its fingerprint refuses any other server
+  - Replaceable encryption — a provider interface for custom handshakes (pre-shared keys, hardware keys); `plain` for trusted local IPC, configured on both sides and never a fallback
+  - Runs everywhere — the same handshake on Windows, Linux, macOS, NativeAOT and Blazor WebAssembly (managed BouncyCastle; AES-GCM through Web Crypto in the browser)
+  - Token-based authorization, sent only after the secure session is established
+  - Defence in depth: run TLS on network transports as well; without a pinned identity the session is confidential but the server is not authenticated by WitRPC itself
 - **Serialization** (for your payloads; the envelope is always MemoryPack):
   - JSON (default) and MemoryPack — in the core
   - MessagePack, protobuf-net, Google.Protobuf — opt-in plugin packages (since 3.1.0), so SignalR-style, protobuf-net.Grpc and proto-first gRPC models move over unchanged and nobody else carries those dependencies
@@ -66,9 +69,7 @@ WitRPC is a modern API for client-server communication designed to simplify deve
 | `OutWit.Communication.Client.DependencyInjection` | DI support for client | [![NuGet](https://img.shields.io/nuget/v/OutWit.Communication.Client.DependencyInjection.svg)](https://www.nuget.org/packages/OutWit.Communication.Client.DependencyInjection/) |
 | `OutWit.Communication.Server.DependencyInjection` | DI support for server | [![NuGet](https://img.shields.io/nuget/v/OutWit.Communication.Server.DependencyInjection.svg)](https://www.nuget.org/packages/OutWit.Communication.Server.DependencyInjection/) |
 | `OutWit.Communication.Client.HealthChecks` | Health checks for client | [![NuGet](https://img.shields.io/nuget/v/OutWit.Communication.Client.HealthChecks.svg)](https://www.nuget.org/packages/OutWit.Communication.Client.HealthChecks/) |
-| `OutWit.Communication.Client.Encryption.BouncyCastle` | Cross-platform encryption (Blazor WASM) | [![NuGet](https://img.shields.io/nuget/v/OutWit.Communication.Client.Encryption.BouncyCastle.svg)](https://www.nuget.org/packages/OutWit.Communication.Client.Encryption.BouncyCastle/) |
-| `OutWit.Communication.Client.Blazor` | Blazor WebAssembly channel factory (WebSocket + Web Crypto API encryption) | [![NuGet](https://img.shields.io/nuget/v/OutWit.Communication.Client.Blazor.svg)](https://www.nuget.org/packages/OutWit.Communication.Client.Blazor/) |
-| `OutWit.Communication.Server.Encryption.BouncyCastle` | Cross-platform encryption | [![NuGet](https://img.shields.io/nuget/v/OutWit.Communication.Server.Encryption.BouncyCastle.svg)](https://www.nuget.org/packages/OutWit.Communication.Server.Encryption.BouncyCastle/) |
+| `OutWit.Communication.Client.Blazor` | Blazor WebAssembly channel factory (WebSocket, post-quantum handshake, Web Crypto AES-GCM) | [![NuGet](https://img.shields.io/nuget/v/OutWit.Communication.Client.Blazor.svg)](https://www.nuget.org/packages/OutWit.Communication.Client.Blazor/) |
 
 ### Serializer Plugins (client + server)
 | Package | Description | NuGet |
@@ -204,28 +205,34 @@ var userService = client.GetService<IUserService>();
 var orderService = client.GetService<IOrderService>();
 ```
 
-### Blazor WebAssembly Support
+### Encryption
 
-Use BouncyCastle encryption for Blazor WebAssembly clients:
+`WithEncryption()` selects `pq-hybrid` on both sides; `WithoutEncryption()` (the default) selects `plain` for trusted local IPC:
 
 ```csharp
-// Client (Blazor WebAssembly)
-var client = WitClientBuilder.Build(options =>
-{
-    options.WithWebSocket("ws://server:5000");
-    options.WithJson();
-    options.WithBouncyCastleEncryption();  // Works in WASM!
-});
-
-// Server (must also use BouncyCastle)
+// Server: accept pq-hybrid clients, prove a pinned identity (optional),
+// and keep serving 3.x clients during a migration (optional)
 var server = WitServerBuilder.Build(options =>
 {
     options.WithWebSocket("http://0.0.0.0:5000", maxClients: 100);
     options.WithJson();
-    options.WithBouncyCastleEncryption();
+    options.WithEncryption(pq => pq.WithIdentity(ServerIdentity.Import(identitySecret)));
+    options.AllowLegacyProtocol3();
     options.WithService(myService);
 });
+
+// Client: P-384 + ML-KEM-1024 by default; require the server's identity
+var client = WitClientBuilder.Build(options =>
+{
+    options.WithWebSocket("wss://server:5000");
+    options.WithJson();
+    options.WithEncryption(pq => pq.RequireServerIdentity("mldsa65:..."));
+});
+
+Console.WriteLine(client.SecurityInfo); // pq-hybrid SecP384r1MLKEM1024, server mldsa65:...
 ```
+
+In Blazor WebAssembly use `options.WithBrowserEncryption(jsRuntime)` (or the `ChannelFactory` from `OutWit.Communication.Client.Blazor`, which does it for you): the handshake runs in managed code and AES-GCM in the browser's Web Crypto. Custom encryption plugs in through `ISecureChannelClient` / `ISecureChannelServer` and `WithSecurity(...)`; see [MIGRATION-4.md](MIGRATION-4.md).
 
 ### Auto-Reconnection
 
