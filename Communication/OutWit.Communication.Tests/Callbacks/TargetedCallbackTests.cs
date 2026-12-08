@@ -1,3 +1,7 @@
+using OutWit.Communication.Security;
+using OutWit.Communication.Security.Aead;
+using OutWit.Communication.Security.Plain;
+using OutWit.Communication.Security.Pq;
 using System;
 using System.Collections.Concurrent;
 using System.Linq;
@@ -7,14 +11,12 @@ using Castle.DynamicProxy;
 using NUnit.Framework;
 using OutWit.Communication.Client;
 using OutWit.Communication.Client.Authorization;
-using OutWit.Communication.Client.Encryption;
 using OutWit.Communication.Interceptors;
 using OutWit.Communication.Processors;
 using OutWit.Communication.Serializers;
 using OutWit.Communication.Server;
 using OutWit.Communication.Server.Authorization;
 using OutWit.Communication.Server.Callbacks;
-using OutWit.Communication.Server.Encryption;
 using OutWit.Communication.Tests.Mock;
 using OutWit.Communication.Tests.Mock.Interfaces;
 
@@ -223,7 +225,7 @@ namespace OutWit.Communication.Tests.Callbacks
                 service ??= new MockConnectionAwareService();
                 var server = new WitServer(
                     Shared.GetServerTransport(transportType, 10, name),
-                    new EncryptorServerFactory<EncryptorServerGeneral>(),
+                    new ISecureChannelServer[] { new SecureChannelServerPq() },
                     new AccessTokenValidatorStatic(TOKEN),
                     new MessageSerializerJson(),
                     new MessageSerializerMemoryPack(),
@@ -238,7 +240,7 @@ namespace OutWit.Communication.Tests.Callbacks
             {
                 var client = new WitClient(
                     Shared.GetClientTransport(TransportType, Name),
-                    new EncryptorClientGeneral(),
+                    new SecureChannelClientPq(),
                     new AccessTokenProviderStatic(TOKEN),
                     new MessageSerializerJson(),
                     new MessageSerializerMemoryPack(),

@@ -224,7 +224,7 @@ The `WitServerBuilderContext` inherits from `WitServerBuilderOptions` and adds `
 | `ctx.WithLogger<T>()` | Logger instance (e.g. `ILogger<MyServer>`) |
 | `ctx.WithLogger(categoryName)` | Logger via `ILoggerFactory` |
 | `ctx.WithAccessTokenValidator<T>()` | `IAccessTokenValidator` implementation |
-| `ctx.WithEncryptor<T>()` | `IEncryptorServerFactory` implementation |
+| `ctx.WithSecurity<T>()` | `ISecureChannelServer` implementation (a custom secure-channel provider) |
 | `ctx.WithService<T>()` | Service implementation for request processing |
 
 Example with service resolved from DI:
@@ -251,7 +251,7 @@ services.AddWitRpcServerWithServices("api-server",
     {
         ctx.WithWebSocket("http://localhost:5000", maxNumberOfClients: 100);
         ctx.WithAccessTokenValidator<IMyTokenValidator>();
-        ctx.WithEncryptor<IMyEncryptorFactory>();
+        ctx.WithSecurity<IMySecureChannel>();
         ctx.WithLogger<ILogger<MyServer>>();
     },
     composite =>

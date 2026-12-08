@@ -1,10 +1,12 @@
 ﻿using System;
+using System.Collections.Generic;
 using Microsoft.Extensions.Logging;
 using OutWit.Communication.Interfaces;
 using OutWit.Communication.Serializers;
 using OutWit.Communication.Server.Authorization;
 using OutWit.Communication.Server.Callbacks;
-using OutWit.Communication.Server.Encryption;
+using OutWit.Communication.Security;
+using OutWit.Communication.Security.Plain;
 
 namespace OutWit.Communication.Server
 {
@@ -16,7 +18,7 @@ namespace OutWit.Communication.Server
         {
             ParametersSerializer = new MessageSerializerJson();
             MessageSerializer = new MessageSerializerMemoryPack();
-            EncryptorFactory = new EncryptorServerFactory<EncryptorServerPlain>();
+            SecurityProviders = new List<ISecureChannelServer> { new SecureChannelServerPlain() };
             TokenValidator = new AccessTokenValidatorPlain();
 
             DiscoveryServer = null;
@@ -34,7 +36,17 @@ namespace OutWit.Communication.Server
 
         public IRequestProcessor? RequestProcessor { get; set; }
 
-        public IEncryptorServerFactory EncryptorFactory { get; set; }
+        /// <summary>
+        /// The secure-channel providers the server accepts. <c>plain</c> by default, as in
+        /// 3.x, so local IPC needs no configuration; set with <c>WithEncryption()</c>,
+        /// <c>WithoutEncryption()</c> or <c>WithSecurity(...)</c>.
+        /// </summary>
+        public List<ISecureChannelServer> SecurityProviders { get; }
+
+        /// <summary>
+        /// Whether WitRPC 3.x clients are still accepted over protocol 3. Off by default.
+        /// </summary>
+        public bool AllowLegacyProtocol3 { get; set; }
 
         public IMessageSerializer ParametersSerializer { get; set; }
         

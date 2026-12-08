@@ -1,7 +1,11 @@
-﻿using System.Collections.Concurrent;
+using OutWit.Communication.Responses;
+using OutWit.Communication.Security;
+using OutWit.Communication.Security.Aead;
+using OutWit.Communication.Security.Plain;
+using OutWit.Communication.Security.Pq;
+using System.Collections.Concurrent;
 using OutWit.Communication.Client;
 using OutWit.Communication.Client.Authorization;
-using OutWit.Communication.Client.Encryption;
 using OutWit.Communication.Client.Reconnection;
 using OutWit.Communication.Interfaces;
 using OutWit.Communication.Messages;
@@ -27,7 +31,7 @@ namespace OutWit.Communication.Tests.Communication
         public async Task UnmarkedMethodIsNotRetriedTest()
         {
             var transport = new SilentTransport();
-            using var client = CreateClient(transport, options =>
+            using var client = await CreateClientAsync(transport, options =>
             {
                 options.Enabled = true;
                 options.MaxRetries = 2;
@@ -44,7 +48,7 @@ namespace OutWit.Communication.Tests.Communication
         public async Task IdempotentMethodIsRetriedWithSameInvocationIdTest()
         {
             var transport = new SilentTransport();
-            using var client = CreateClient(transport, options =>
+            using var client = await CreateClientAsync(transport, options =>
             {
                 options.Enabled = true;
                 options.MaxRetries = 2;
@@ -72,7 +76,7 @@ namespace OutWit.Communication.Tests.Communication
         public async Task RetryAllMethodsOverridesDeclarationsTest()
         {
             var transport = new SilentTransport();
-            using var client = CreateClient(transport, options =>
+            using var client = await CreateClientAsync(transport, options =>
             {
                 options.Enabled = true;
                 options.MaxRetries = 1;
@@ -93,7 +97,7 @@ namespace OutWit.Communication.Tests.Communication
 
             // No client timeout: without the disconnect faulting the in-flight
             // request, this call would wait forever.
-            using var client = CreateClient(transport, _ => { }, timeout: System.Threading.Timeout.InfiniteTimeSpan);
+            using var client = await CreateClientAsync(transport, _ => { }, timeout: System.Threading.Timeout.InfiniteTimeSpan);
 
             var task = client.SendRequest(new WitRequest { MethodName = "DoWork" });
 
@@ -109,14 +113,19 @@ namespace OutWit.Communication.Tests.Communication
 
         #region Helpers
 
-        private static WitClient CreateClient(SilentTransport transport, Action<RetryOptions> configureRetry, TimeSpan? timeout = null)
+        /// <summary>
+        /// A connected client: since 4.0 nothing but the handshake leaves before the secure
+        /// session exists, so the silent transport answers the plain handshake and the
+        /// authorization, and stays silent for everything after.
+        /// </summary>
+        private static async Task<WitClient> CreateClientAsync(SilentTransport transport, Action<RetryOptions> configureRetry, TimeSpan? timeout = null)
         {
             var retryOptions = new RetryOptions();
             configureRetry(retryOptions);
 
-            return new WitClient(
+            var client = new WitClient(
                 transport,
-                new EncryptorClientPlain(),
+                new SecureChannelClientPlain(),
                 new AccessTokenProviderStatic(string.Empty),
                 new MessageSerializerJson(),
                 new MessageSerializerMemoryPack(),
@@ -124,9 +133,12 @@ namespace OutWit.Communication.Tests.Communication
                 retryOptions,
                 logger: null,
                 timeout: timeout ?? TimeSpan.FromMilliseconds(150));
+
+            Assert.That(await client.ConnectAsync(TimeSpan.FromSeconds(5), CancellationToken.None), Is.True, "connect");
+            return client;
         }
 
-        /// <summary>A transport that records every send and never answers.</summary>
+        /// <summary>A transport that completes the handshake, then records every request and never answers.</summary>
         private sealed class SilentTransport : ITransportClient
         {
             public event TransportDataEventHandler Callback = delegate { };
@@ -156,9 +168,31 @@ namespace OutWit.Communication.Tests.Communication
 
             public Task SendBytesAsync(byte[] data)
             {
-                SentFrames.Enqueue(data);
+                var message = SERIALIZER.Deserialize<WitMessage>(data)!;
+
+                switch (message.Type)
+                {
+                    case WitMessageType.Initialization:
+                        Reply(message, new HandshakeFrame(HandshakeFrameKind.Continue, SecureChannelIds.PLAIN, Array.Empty<byte>()).Encode());
+                        break;
+                    case WitMessageType.Authorization:
+                        Reply(message, SERIALIZER.Serialize(new WitResponseAuthorization { IsAuthorized = true }));
+                        break;
+                    default:
+                        SentFrames.Enqueue(data);
+                        break;
+                }
+
                 return Task.CompletedTask;
             }
+
+            private void Reply(WitMessage request, byte[] data)
+            {
+                var reply = SERIALIZER.Serialize(new WitMessage { Id = request.Id, Type = request.Type, Data = data });
+                Task.Run(() => Callback(Id, reply));
+            }
+
+            private static readonly MessageSerializerMemoryPack SERIALIZER = new();
 
             public void RaiseDisconnected()
             {

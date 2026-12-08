@@ -5,7 +5,7 @@
 **OutWit.Communication.Client.Blazor** is a Blazor WebAssembly channel factory for **WitRPC** communication over WebSocket.
 It bridges the gap between the browser environment and the WitRPC server by handling:
 
-- **RSA/AES encryption** entirely in the browser via the Web Crypto API (optional, enabled by default)
+- **Post-quantum encryption** -- WitRPC 4's `pq-hybrid` handshake (P-384 + ML-KEM-1024) in managed code and AES-256-GCM through the Web Crypto API (optional, enabled by default)
 - **Automatic reconnection** with exponential backoff after disconnects
 - **Retry policies** for transient failures (server errors, timeouts, I/O)
 - **Authentication integration** -- reconnects on sign-in, disconnects on sign-out (optional)
@@ -27,7 +27,7 @@ dotnet add package OutWit.Communication.Client.Blazor
 
 ## Target Frameworks
 
-`net10.0` � `net9.0` � `net8.0` � `net7.0` � `net6.0`
+`net10.0` · `net9.0` · `net8.0`
 
 ## Getting Started
 
@@ -69,7 +69,7 @@ Encryption is enabled by default. To disable it (e.g. for development or when TL
 ```csharp
 builder.Services.AddWitRpcChannel(options =>
 {
-    options.UseEncryption = false;  // no RSA/AES, uses plain encryptor
+    options.UseEncryption = false;  // plain: the server must accept plain clients as well
 });
 ```
 
@@ -149,7 +149,7 @@ The registered service lifetimes are:
 | `ChannelTokenProvider` | Scoped | Bridges the scoped Blazor `IAccessTokenProvider` |
 | `IChannelFactory` ? `ChannelFactory` | Scoped | Manages one WebSocket connection per circuit |
 
-> `EncryptorClientWeb` is **not** registered in DI. When `UseEncryption = true`, a fresh instance is created per connection inside `ChannelFactory`, ensuring clean RSA/AES key material for each session.
+> Encryption state is not registered in DI. When `UseEncryption = true`, every connection runs its own handshake with fresh ephemeral keys, so no key material is shared between connections or tabs.
 
 ### 2. Obtain a Service Proxy
 
@@ -201,26 +201,18 @@ This tears down the existing `WitClient`, creates a new one with fresh encryptio
               +----------------+
                      |
               +------------------------+
-              | UseEncryption?         |
-              |  yes -> new            |     per-connection EncryptorClientWeb
-              |  EncryptorClientWeb    |     generates RSA-2048 via JS
-              |     .InitAsync()       |     exports JWK -> byte[]
-              |  no  -> skip           |     uses default plain encryptor
-              +------------------------+
-                     |
-              +------------------------+
               |  WitClientBuilder      |
               |    .Build(options)     |
               |  -- WebSocket(url)     |     ws:// or wss:// from BaseUrl ?? NavigationManager
               |  -- MemoryPack         |     binary serialization
-              |  -- Encryptor?         |     EncryptorClientWeb (if enabled)
+              |  -- Encryption         |     WithBrowserEncryption (pq-hybrid) or plain
               |  -- TokenProvider      |     ChannelTokenProvider
               |  -- AutoReconnect      |     configurable or null to disable
               |  -- RetryPolicy        |     configurable or null to disable
               +------------------------+
                      |
               +------------------------+
-              |  client.ConnectAsync   |     with configured timeout
+              |  client.ConnectAsync   |     handshake, then authorization
               +------------------------+
                      |
               +--------------------+
@@ -302,37 +294,36 @@ Disable: `options.Retry = null;`
 
 ## Encryption
 
-Encryption is controlled by `UseEncryption` (default: `true`). When enabled, the library encrypts WitRPC messages between the browser and the WitRPC server using a two-phase handshake. When disabled, the default plain encryptor is used (no JS interop calls).
+Encryption is controlled by `UseEncryption` (default: `true`). When enabled, the factory calls
+`WithBrowserEncryption`: WitRPC 4's `pq-hybrid` provider with a Web Crypto record backend. When
+disabled, the client uses `plain`, and the server must be configured to accept it.
 
-> **Defence in depth:** in production the WebSocket connection should run over `wss://` (TLS) — that is the primary protection. The message-layer encryption described here is an additional layer beneath it, not a replacement for TLS.
+1. **Handshake (managed code).** The client generates fresh ephemeral keys for the hybrid suite
+   (P-384 ECDH and ML-KEM-1024 by default) with BouncyCastle, which runs in WebAssembly. The server
+   answers with its own share and the ML-KEM ciphertext; both sides derive the session keys with
+   HKDF-SHA384 over the full transcript and confirm them with Finished MACs before any token is
+   sent. Nothing secret travels on the wire.
+2. **Records (Web Crypto).** Every later message is sealed with **AES-256-GCM** through
+   `crypto.subtle`, one key per direction, with the message type and id bound as associated data
+   and a strict counter: a replayed, reordered or modified message closes the connection.
+3. **Server identity (optional).** Pin the server's ML-DSA-65 identity so the client refuses any
+   other server:
 
-### Phase 1 -- RSA Key Exchange
+   ```csharp
+   builder.Services.AddWitRpcChannel(options =>
+   {
+       options.ConfigureEncryption = pq => pq.RequireServerIdentity("mldsa65:...");
+   });
+   ```
 
-1. `EncryptorClientWeb.InitAsync()` calls `cryptoInterop.generateKeys(2048)` via JS interop
-2. The browser generates an RSA-OAEP key pair using the Web Crypto API
-3. Public and private keys are exported in JWK format
-4. `DualNameJsonConverter` re-serializes the keys, converting Base64Url to standard Base64 and mapping JWK field names (`n`, `e`, `d`, `p`, `q`, `dp`, `dq`, `qi`) to .NET-compatible property names (`mod`, `exp`, `d`, `p`, `q`, `dp`, `dq`, `iq`)
-5. The public key is sent to the server, which uses it to encrypt a symmetric AES key
+The handshake costs about 40 ms of client work in the browser, once per connection. The package
+marks BouncyCastle as trimmable for the app (`buildTransitive`), so a published app carries about
+0.7 MB of it (0.2 MB with Brotli) rather than 5 MB. The protocol is specified in
+[PROTOCOL-4.md](https://github.com/dmitrat/WitRPC/blob/main/PROTOCOL-4.md).
 
-### Phase 2 -- AES Symmetric Encryption
-
-1. The server encrypts a master key + HKDF salt with the client's RSA public key
-2. `EncryptorClientWeb.DecryptRsa()` decrypts it in the browser
-3. Two **AES-256-GCM** keys — one per direction — are derived from the master key via HKDF-SHA256 in managed code
-4. All subsequent communication uses `Encrypt()` / `Decrypt()` with AES-GCM through the Web Crypto API (SubtleCrypto); each frame carries a strictly ordered counter, so replayed, reordered or tampered frames are rejected rather than decrypted
-
-### RSA Parameters Mapping
-
-| JWK name | `JsonPropertyName` | C# property | Description |
-|----------|---------------------|-------------|-------------|
-| `n` | `"n"` | `mod` | RSA modulus |
-| `e` | `"e"` | `exp` | Public exponent |
-| `d` | `"d"` | `d` | Private exponent |
-| `p` | `"P"` | `p` | First prime factor |
-| `q` | `"q"` | `q` | Second prime factor |
-| `dp` | `"dp"` | `dp` | d mod (p - 1) |
-| `dq` | `"dq"` | `dq` | d mod (q - 1) |
-| `qi` | `"qi"` | `iq` | CRT coefficient |
+> **Defence in depth:** in production the WebSocket connection should still run over `wss://`
+> (TLS). Without a pinned identity the session is confidential, but the server is authenticated
+> only by TLS.
 
 ## JavaScript Interop
 
@@ -340,15 +331,12 @@ The library ships `wwwroot/js/cryptoInterop.js` which is automatically available
 
 | Function | Parameters | Returns | Description |
 |----------|------------|---------|-------------|
-| `generateKeys` | `keySize` (int) | `string` (JSON with both JWKs) | Generates an RSA-OAEP key pair with SHA-256 and returns it -- no shared global key |
-| `decryptRSA` | `privateKeyJwk`, `encryptedBase64` | `string` (Base64) | RSA-OAEP decryption with the key passed per call |
-| `encryptAesGcm` | `base64Key`, `base64Nonce`, `base64Aad`, `base64Data` | `string` (Base64, tag appended) | Protocol 3: AES-256-GCM |
-| `decryptAesGcm` | `base64Key`, `base64Nonce`, `base64Aad`, `base64Data` | `string` (Base64) | Protocol 3: AES-256-GCM |
-| `encryptAes` / `decryptAes` | `base64Key`, `base64Iv`, `base64Data` | `string` (Base64) | AES-CBC, kept for hosts that still pair this script with a 2.x client |
+| `encryptAesGcm` | `base64Key`, `base64Nonce`, `base64Aad`, `base64Data` | `string` (Base64, tag appended) | AES-256-GCM seal |
+| `decryptAesGcm` | `base64Key`, `base64Nonce`, `base64Aad`, `base64Data` | `string` (Base64) | AES-256-GCM open; throws `OperationError` on a bad tag |
 
-> **Note**: The script uses `window.crypto.subtle` which requires a [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts) (HTTPS or localhost). These functions are only called when `UseEncryption = true`.
+> **Note**: The script uses `window.crypto.subtle` which requires a [secure context](https://developer.mozilla.org/en-US/docs/Web/Security/Secure_Contexts) (HTTPS or localhost). These functions are only called when `UseEncryption = true`. The script is stateless: the key travels with every call.
 
-> **Stale browser caches.** The script tag points at a stable path, and a host that sends no `Cache-Control` for `_content/*` lets a returning browser keep the copy it cached under an older package -- the first encrypted frame then fails on a missing function. Since 3.1.1 `EncryptorClientWeb` checks for the protocol-3 functions before its first use and, when they are missing, imports the module again under a versioned URL (`cryptoInterop.js?v=<package version>`), so a stale tab heals itself on the next connect. Adding a version query to the script tag in `index.html` (`cryptoInterop.js?v=3.1.1`) avoids even that one detour.
+> **Stale browser caches.** The script sits at a stable path, and a host that sends no `Cache-Control` for `_content/*` lets a returning browser keep an old copy. `AeadBackendWebCrypto` checks for the AES-GCM functions before its first use and, when they are missing, imports the module again under a versioned URL (`cryptoInterop.js?v=<package version>`), so a stale tab heals itself on the next connect.
 
 ## Configuration Reference
 
@@ -358,7 +346,8 @@ The library ships `wwwroot/js/cryptoInterop.js` which is automatically available
 |----------|------|---------|-------------|
 | `ApiPath` | `string` | `"api"` | WebSocket endpoint path relative to the application base URL. Leading `/` is trimmed automatically. |
 | `TimeoutSeconds` | `int` | `10` | Timeout in seconds for both the initial connection and individual RPC requests. |
-| `UseEncryption` | `bool` | `true` | Whether to use RSA/AES encryption via the Web Crypto API. Set to `false` for plain mode. |
+| `UseEncryption` | `bool` | `true` | Whether to use `pq-hybrid` (post-quantum handshake, AES-256-GCM via Web Crypto). Set to `false` for `plain`. |
+| `ConfigureEncryption` | `Action<PqClientOptions>?` | `null` | Further `pq-hybrid` settings, e.g. `RequireServerIdentity(pin)` or `WithSuite(...)`. |
 | `Reconnect` | `ChannelReconnectOptions?` | `new()` | Auto-reconnect policy. Set to `null` to disable. See [Auto-Reconnect](#auto-reconnect-channelreconnectoptions). |
 | `Retry` | `ChannelRetryOptions?` | `new()` | Per-call retry policy. Set to `null` to disable. See [Retry Policy](#retry-policy-channelretryoptions). |
 | `ConfigureClient` | `Action<WitClientBuilderOptions>?` | `null` | Escape hatch for advanced builder customization. Called **after** all typed settings. |
@@ -373,18 +362,18 @@ The library ships `wwwroot/js/cryptoInterop.js` which is automatically available
 | `ReconnectAsync()` | `Task` | Disconnects the current client and creates a new connection with fresh encryption keys (if enabled). |
 | `DisposeAsync()` | `ValueTask` | Unsubscribes from auth events, disconnects, and disposes internal resources. Safe to call multiple times. |
 
-### `EncryptorClientWeb`
+### `WithBrowserEncryption`
+
+`WitClientBuilderOptions.WithBrowserEncryption(IJSRuntime js, Action<PqClientOptions>? configure = null)`
+selects `pq-hybrid` with the Web Crypto record backend, for clients an app builds itself (the
+`ChannelFactory` calls it on its own).
+
+### `AeadBackendWebCrypto`
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `InitAsync()` | `Task<bool>` | Generates RSA keys via JS interop. |
-| `GetPublicKey()` | `byte[]` | Serialized public key (JSON ? UTF-8 bytes). |
-| `GetPrivateKey()` | `byte[]` | Serialized private key (JSON ? UTF-8 bytes). |
-| `DecryptRsa(data)` | `Task<byte[]>` | RSA-OAEP decryption via JS interop. |
-| `ResetAes(key, iv)` | `bool` | Stores AES-CBC symmetric key and IV for subsequent encrypt/decrypt calls. |
-| `Encrypt(data)` | `Task<byte[]>` | AES-CBC encryption via JS interop. Throws if `ResetAes` not called. |
-| `Decrypt(data)` | `Task<byte[]>` | AES-CBC decryption via JS interop. Throws if `ResetAes` not called. |
-| `Dispose()` | `void` | Clears all key material (public/private keys, AES key/IV). |
+| `CreateKey(key)` | `IAeadKey` | An AES-256-GCM key whose seal and open run in `crypto.subtle`. |
+| `EnsureInteropAsync()` | `Task` | Re-imports `cryptoInterop.js` under a versioned URL when the browser holds a stale copy. Called before the first use. |
 
 ### `ChannelTokenProvider`
 
@@ -411,14 +400,10 @@ The library ships `wwwroot/js/cryptoInterop.js` which is automatically available
 |    |     ConfigureClient)                             |
 |    +-- ILogger<ChannelFactory>  (structured logs)    |
 |    |                                                  |
-|    +-- [per connection] EncryptorClientWeb?           |
-|         (created when UseEncryption = true)           |
 +-----------------------------------------------------+
 |  Encryption Layer  (when UseEncryption = true)       |
-|    EncryptorClientWeb <-> cryptoInterop.js           |
-|    RSAParametersWeb  (JWK -> .NET field mapping)     |
-|    DualNameJsonConverter  (Base64Url -> Base64)       |
-|    RsaUtils  (Base64Url padding helper)             |
+|    pq-hybrid handshake  (managed, BouncyCastle)     |
+|    AeadBackendWebCrypto <-> cryptoInterop.js        |
 +-----------------------------------------------------+
 |  Transport                                          |
 |    OutWit.Communication.Client.WebSocket (NuGet)    |

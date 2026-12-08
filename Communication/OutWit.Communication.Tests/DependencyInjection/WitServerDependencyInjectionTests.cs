@@ -6,7 +6,6 @@ using OutWit.Communication.Server;
 using OutWit.Communication.Server.Authorization;
 using OutWit.Communication.Server.DependencyInjection;
 using OutWit.Communication.Server.DependencyInjection.Interfaces;
-using OutWit.Communication.Server.Encryption;
 using OutWit.Communication.Server.Pipes;
 using OutWit.Communication.Server.Pipes.Utils;
 using OutWit.Communication.Tests.Mock;

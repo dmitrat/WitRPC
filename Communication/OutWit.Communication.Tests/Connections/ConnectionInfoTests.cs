@@ -1,6 +1,5 @@
 using OutWit.Communication.Interfaces;
 using OutWit.Communication.Server.Connections;
-using OutWit.Communication.Server.Encryption;
 
 namespace OutWit.Communication.Tests.Connections
 {
@@ -77,7 +76,7 @@ namespace OutWit.Communication.Tests.Connections
 
         private static ConnectionInfo CreateConnection()
         {
-            return new ConnectionInfo(new StubTransport(), new EncryptorServerFactory<EncryptorServerPlain>());
+            return new ConnectionInfo(new StubTransport());
         }
 
         private sealed class StubTransport : ITransportServer

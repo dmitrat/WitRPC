@@ -8,12 +8,14 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using OutWit.Common.Utils;
 using OutWit.Communication.Client.Reconnection;
+using OutWit.Communication.Client.Security;
 using OutWit.Communication.Exceptions;
 using OutWit.Communication.Interfaces;
 using OutWit.Communication.Messages;
 using OutWit.Communication.Model;
 using OutWit.Communication.Requests;
 using OutWit.Communication.Resilience;
+using OutWit.Communication.Security;
 using OutWit.Communication.Responses;
 using OutWit.Communication.Utils;
 
@@ -48,6 +50,8 @@ namespace OutWit.Communication.Client
 
         private bool m_isDisposed;
 
+        private ISecureSession? m_session;
+
         private readonly Channel<byte[]> m_inbound = Channel.CreateUnbounded<byte[]>(
             new UnboundedChannelOptions { SingleReader = true });
 
@@ -55,29 +59,29 @@ namespace OutWit.Communication.Client
 
         #region Constructors
 
-        public WitClient(ITransportClient transport, IEncryptorClient encryptor, IAccessTokenProvider tokenProvider,
+        public WitClient(ITransportClient transport, ISecureChannelClient security, IAccessTokenProvider tokenProvider,
             IMessageSerializer parametersSerializer, IMessageSerializer messageSerializer, ILogger? logger, TimeSpan? timeout)
-            : this(transport, encryptor, tokenProvider, parametersSerializer, messageSerializer, 
+            : this(transport, security, tokenProvider, parametersSerializer, messageSerializer, 
                 new ReconnectionOptions(), new RetryOptions(), logger, timeout)
         {
         }
 
-        public WitClient(ITransportClient transport, IEncryptorClient encryptor, IAccessTokenProvider tokenProvider,
+        public WitClient(ITransportClient transport, ISecureChannelClient security, IAccessTokenProvider tokenProvider,
             IMessageSerializer parametersSerializer, IMessageSerializer messageSerializer, 
             ReconnectionOptions reconnectionOptions, ILogger? logger, TimeSpan? timeout)
-            : this(transport, encryptor, tokenProvider, parametersSerializer, messageSerializer, 
+            : this(transport, security, tokenProvider, parametersSerializer, messageSerializer, 
                 reconnectionOptions, new RetryOptions(), logger, timeout)
         {
         }
 
-        public WitClient(ITransportClient transport, IEncryptorClient encryptor, IAccessTokenProvider tokenProvider,
+        public WitClient(ITransportClient transport, ISecureChannelClient security, IAccessTokenProvider tokenProvider,
             IMessageSerializer parametersSerializer, IMessageSerializer messageSerializer, 
             ReconnectionOptions reconnectionOptions, RetryOptions retryOptions, ILogger? logger, TimeSpan? timeout)
         {
             Transport = transport;
             ParametersSerializer = parametersSerializer;
             MessageSerializer = messageSerializer;
-            Encryptor = encryptor;
+            Security = security;
             TokenProvider = tokenProvider;
             ReconnectionOptions = reconnectionOptions;
             RetryOptions = retryOptions;
@@ -119,64 +123,29 @@ namespace OutWit.Communication.Client
             if (IsInitialized)
                 return true;
 
-            Logger?.LogDebug("Starting initialization");
+            Logger?.LogDebug("Starting the {Provider} handshake", Security.ProviderId);
 
-            WitMessage requestMessage = new()
-            {
-                Id = Guid.NewGuid(),
-                Type = WitMessageType.Initialization,
-                Data = MessageSerializer.Serialize(new WitRequestInitialization
-                {
-                    PublicKey = Encryptor.GetPublicKey(),
-                    ProtocolVersion = WitProtocol.VERSION
-                })
-            };
-
-            WitMessage? responseMessage;
+            ISecureSession? session;
             try
             {
-                responseMessage = await SendMessageAsync(requestMessage, timeout);
+                session = await ClientHandshakeRunner.RunAsync(Security,
+                    (message, wait) => SendMessageAsync(message, wait), PostMessageAsync,
+                    MessageSerializer, timeout, Logger).ConfigureAwait(false);
             }
             catch (Exception e)
             {
-                Logger?.LogError(e, "Initialization request failed");
+                Logger?.LogError(e, "Secure-channel handshake failed");
                 return false;
             }
 
-            if (responseMessage == null || responseMessage.Data == null)
+            if (session == null)
                 return false;
 
-            byte[] dataDecrypted = await Encryptor.DecryptRsa(responseMessage.Data);
+            ResetSession(session);
+            IsInitialized = true;
 
-            Logger?.LogDebug(
-                "Initialization response: {EncryptedLength} bytes on the wire, {PlainLength} bytes decrypted",
-                responseMessage.Data.Length, dataDecrypted.Length);
-
-            WitResponseInitialization? response =
-                MessageSerializer.Deserialize<WitResponseInitialization>(dataDecrypted, Logger);
-
-            if (response?.ErrorMessage != null)
-            {
-                Logger?.LogError("Server refused initialization: {Reason}", response.ErrorMessage);
-                return false;
-            }
-
-            if (response == null || response.SymmetricKey == null || response.Vector == null)
-            {
-                Logger?.LogError(
-                    "Failed to initialize: response parsed: {HasResponse}, key present: {HasKey}, vector present: {HasVector}",
-                    response != null, response?.SymmetricKey != null, response?.Vector != null);
-                return false;
-            }
-
-            IsInitialized = Encryptor.ResetAes(response.SymmetricKey, response.Vector);
-
-            if (IsInitialized)
-                Logger?.LogDebug("Initialization completed");
-            else
-                Logger?.LogError("Failed to initialize");
-
-            return IsInitialized;
+            Logger?.LogDebug("Secure channel established: {Security}", session.Info);
+            return true;
         }
 
         private async Task<bool> ProcessAuthorization(TimeSpan? timeout = null)
@@ -277,6 +246,7 @@ namespace OutWit.Communication.Client
 
             IsInitialized = false;
             IsAuthorized = false;
+            ResetSession(null);
             ConnectionState = ReconnectionState.Disconnected;
         }
 
@@ -403,24 +373,50 @@ namespace OutWit.Communication.Client
             }
         }
 
+        /// <summary>
+        /// Sends a handshake message that expects no reply, in order with everything else.
+        /// </summary>
+        private async Task PostMessageAsync(WitMessage message)
+        {
+            await SendLock.WaitAsync();
+            try
+            {
+                var encryptedMessage = await Encrypt(message);
+                await Transport.SendBytesAsync(MessageSerializer.Serialize(encryptedMessage));
+            }
+            finally
+            {
+                SendLock.Release();
+            }
+        }
+
+        /// <summary>
+        /// Seals an outgoing message with the session. Handshake messages travel as they are;
+        /// nothing else leaves before the session exists.
+        /// </summary>
         private async Task<WitMessage> Encrypt(WitMessage message)
         {
-            if (message.Type == WitMessageType.Initialization || message.Data == null)
+            if (message.Type == WitMessageType.Initialization)
                 return message;
 
-            var data = await Encryptor.Encrypt(message.Data);
+            var session = m_session ?? throw new WitExceptionEncryption("The secure channel is not established");
+
+            var data = await session.SealAsync(message.Type, message.Id, message.Data, CancellationToken.None);
 
             return message.With(x => x.Data = data);
         }
 
-        private async Task<WitMessage> Decrypt(WitMessage message)
+        private async Task<WitMessage> Decrypt(WitMessage message, ISecureSession session)
         {
-            if (message.Type == WitMessageType.Initialization || message.Data == null)
-                return message;
-
-            var data = await Encryptor.Decrypt(message.Data);
+            var data = await session.OpenAsync(message.Type, message.Id, message.Data, CancellationToken.None);
 
             return message.With(x => x.Data = data);
+        }
+
+        private void ResetSession(ISecureSession? session)
+        {
+            var previous = Interlocked.Exchange(ref m_session, session);
+            previous?.Dispose();
         }
 
         #endregion
@@ -468,9 +464,10 @@ namespace OutWit.Communication.Client
                 {
                     await Task.Delay(delay, token);
 
-                    // Reset state before reconnecting
+                    // Reset state before reconnecting: a new connection gets a new session.
                     IsInitialized = false;
                     IsAuthorized = false;
+                    ResetSession(null);
 
                     var timeout = ConnectionTimeout ?? TimeSpan.FromSeconds(30);
                     
@@ -528,7 +525,32 @@ namespace OutWit.Communication.Client
                 throw new WitException($"Wrong authorization request");
             }
 
-            var decryptedMessage = await Decrypt(message);
+            WitMessage decryptedMessage;
+            if (message.Type == WitMessageType.Initialization)
+                decryptedMessage = message;
+            else
+            {
+                var session = m_session;
+                if (session == null)
+                {
+                    Logger?.LogWarning("Dropping a {MessageType} message that arrived without a secure session", message.Type);
+                    return;
+                }
+
+                try
+                {
+                    decryptedMessage = await Decrypt(message, session);
+                }
+                catch (Exception e)
+                {
+                    // A record that does not open is terminal: the session cannot be trusted
+                    // any further, so the connection goes, and reconnection starts afresh.
+                    Logger?.LogError(e, "A message from the server failed to open; closing the connection");
+                    ResetSession(null);
+                    _ = Transport.Disconnect();
+                    return;
+                }
+            }
 
             if (message.Type == WitMessageType.Callback)
             {
@@ -601,6 +623,7 @@ namespace OutWit.Communication.Client
             
             IsInitialized = false;
             IsAuthorized = false;
+            ResetSession(null);
 
             Disconnected(sender);
 
@@ -636,7 +659,7 @@ namespace OutWit.Communication.Client
             PendingRequests.Clear();
 
             SendLock?.Dispose();
-            Encryptor?.Dispose();
+            ResetSession(null);
             Transport?.Dispose();
         }
 
@@ -664,6 +687,12 @@ namespace OutWit.Communication.Client
         /// </summary>
         public ReconnectionState ConnectionState { get; private set; }
 
+        /// <summary>
+        /// What the current secure session negotiated (provider, suite, whether the server's
+        /// identity was verified); null while not connected.
+        /// </summary>
+        public SessionSecurityInfo? SecurityInfo => m_session?.Info;
+
         #endregion
 
         #region Services
@@ -674,7 +703,10 @@ namespace OutWit.Communication.Client
         
         public IMessageSerializer MessageSerializer { get; }
 
-        private IEncryptorClient Encryptor { get; }
+        /// <summary>
+        /// The secure-channel provider this client uses.
+        /// </summary>
+        public ISecureChannelClient Security { get; }
 
         private IAccessTokenProvider TokenProvider { get; }
 

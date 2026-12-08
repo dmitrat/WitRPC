@@ -29,12 +29,23 @@ namespace OutWit.Communication.Client.Blazor
         public int TimeoutSeconds { get; set; } = 10;
 
         /// <summary>
-        /// Whether to use RSA/AES encryption via the Web Crypto API.
-        /// When <c>true</c>, an <see cref="Encryption.EncryptorClientWeb"/> is created per connection.
-        /// When <c>false</c>, the default plain encryptor is used (no encryption).
+        /// Whether to use <c>pq-hybrid</c>: a hybrid post-quantum key exchange (P-384 + ML-KEM-1024
+        /// by default) in managed code and AES-256-GCM through the Web Crypto API. When
+        /// <c>false</c>, the client uses <c>plain</c>, and the server must accept it.
         /// Default: <c>true</c>.
         /// </summary>
         public bool UseEncryption { get; set; } = true;
+
+        /// <summary>
+        /// Further <c>pq-hybrid</c> settings when <see cref="UseEncryption"/> is set, e.g. the
+        /// server identity pins to require.
+        /// </summary>
+        /// <example>
+        /// <code>
+        /// options.ConfigureEncryption = pq => pq.RequireServerIdentity("mldsa65:...");
+        /// </code>
+        /// </example>
+        public Action<OutWit.Communication.Security.Pq.PqClientOptions>? ConfigureEncryption { get; set; }
 
         /// <summary>
         /// WebSocket send/receive buffer size in bytes.

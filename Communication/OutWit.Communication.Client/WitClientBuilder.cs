@@ -7,7 +7,9 @@ using OutWit.Common.MemoryPack;
 using OutWit.Common.Proxy.Interfaces;
 using OutWit.Communication.Client.Authorization;
 using OutWit.Communication.Client.Discovery;
-using OutWit.Communication.Client.Encryption;
+using OutWit.Communication.Security;
+using OutWit.Communication.Security.Plain;
+using OutWit.Communication.Security.Pq;
 using OutWit.Communication.Client.Reconnection;
 using OutWit.Communication.Exceptions;
 using OutWit.Communication.Interceptors;
@@ -24,7 +26,7 @@ namespace OutWit.Communication.Client
             if (options.Transport == null)
                 throw new WitException("Transport cannot be empty");
 
-            return new WitClient(options.Transport, options.Encryptor, options.TokenProvider, 
+            return new WitClient(options.Transport, options.Security, options.TokenProvider, 
                 options.ParametersSerializer, options.MessageSerializer,
                 options.ReconnectionOptions, options.RetryOptions, options.Logger, options.Timeout);
         }
@@ -108,21 +110,52 @@ namespace OutWit.Communication.Client
 
         #region Encryption
 
-        public static WitClientBuilderOptions WithEncryptor(this WitClientBuilderOptions me, IEncryptorClient encryptor)
-        {
-            me.Encryptor = encryptor;
-            return me;
-        }
-
+        /// <summary>
+        /// Uses <c>pq-hybrid</c>: a hybrid post-quantum key exchange (P-384 + ML-KEM-1024 by
+        /// default) and AES-256-GCM records (PROTOCOL-4.md, section 3).
+        /// </summary>
+        /// <param name="me">The options.</param>
+        /// <returns>The options, for chaining.</returns>
         public static WitClientBuilderOptions WithEncryption(this WitClientBuilderOptions me)
         {
-            me.Encryptor = new EncryptorClientGeneral();
-            return me;
+            return me.WithEncryption(_ => { });
         }
 
+        /// <summary>
+        /// Uses <c>pq-hybrid</c>, configured by <paramref name="configure"/>: the suites to
+        /// offer, the server identities to accept, the AES-GCM backend.
+        /// </summary>
+        /// <param name="me">The options.</param>
+        /// <param name="configure">Adjusts the provider's options.</param>
+        /// <returns>The options, for chaining.</returns>
+        public static WitClientBuilderOptions WithEncryption(this WitClientBuilderOptions me, Action<PqClientOptions> configure)
+        {
+            var pq = new PqClientOptions();
+            configure(pq);
+
+            return me.WithSecurity(new SecureChannelClientPq(pq));
+        }
+
+        /// <summary>
+        /// Uses <c>plain</c>: no protection, for trusted local IPC. The server must be
+        /// configured with <c>WithoutEncryption()</c> as well, or it refuses the client.
+        /// </summary>
+        /// <param name="me">The options.</param>
+        /// <returns>The options, for chaining.</returns>
         public static WitClientBuilderOptions WithoutEncryption(this WitClientBuilderOptions me)
         {
-            me.Encryptor = new EncryptorClientPlain();
+            return me.WithSecurity(new SecureChannelClientPlain());
+        }
+
+        /// <summary>
+        /// Uses a specific secure-channel provider, e.g. a custom one.
+        /// </summary>
+        /// <param name="me">The options.</param>
+        /// <param name="provider">The provider.</param>
+        /// <returns>The options, for chaining.</returns>
+        public static WitClientBuilderOptions WithSecurity(this WitClientBuilderOptions me, ISecureChannelClient provider)
+        {
+            me.Security = provider ?? throw new ArgumentNullException(nameof(provider));
             return me;
         }
 

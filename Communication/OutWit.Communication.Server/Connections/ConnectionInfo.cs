@@ -4,12 +4,13 @@ using System.Security.Claims;
 using System.Threading;
 using System.Threading.Channels;
 using OutWit.Communication.Interfaces;
+using OutWit.Communication.Security;
 
 namespace OutWit.Communication.Server.Connections
 {
     /// <summary>
-    /// One client's connection on the server: its transport, its per-connection
-    /// encryptor, its handshake state, the principal it authorized with, and the
+    /// One client's connection on the server: its transport, its secure session
+    /// and handshake state, the principal it authorized with, and the
     /// two things that keep the server correct under load — a single inbound queue
     /// processed in order, and a single outbound queue (<see cref="ConnectionOutbox"/>)
     /// so responses and callbacks leave in order and never interleave on the one
@@ -33,22 +34,15 @@ namespace OutWit.Communication.Server.Connections
 
         private readonly Queue<Guid> m_invocationCacheOrder = new();
 
-        private readonly IEncryptorServerFactory m_encryptorFactory;
-
-        private readonly object m_encryptorLock = new();
-
-        private IEncryptorServer? m_encryptor;
-
         private bool m_disposed;
 
         #endregion
 
         #region Constructors
 
-        public ConnectionInfo(ITransportServer transport, IEncryptorServerFactory encryptorFactory)
+        public ConnectionInfo(ITransportServer transport)
         {
             Transport = transport;
-            m_encryptorFactory = encryptorFactory;
 
             State = ConnectionState.Connected;
 
@@ -67,14 +61,53 @@ namespace OutWit.Communication.Server.Connections
 
         #region Functions
 
+        /// <summary>
+        /// Starts a new connection epoch on a transport that can reinitialize: the session,
+        /// the handshake, the principal and the invocation cache of the old epoch are
+        /// discarded, so nothing crosses into the new one.
+        /// </summary>
         public void Reinitialize()
         {
             if (!CanReinitialize)
                 return;
 
+            DisposeSecurity();
+
             State = ConnectionState.Connected;
+            HandshakeFrames = 0;
             Principal = null;
             AuthorizedAtUtc = default;
+
+            lock (m_invocationCacheLock)
+            {
+                m_invocationCache.Clear();
+                m_invocationCacheOrder.Clear();
+            }
+        }
+
+        /// <summary>
+        /// Records that a provider's handshake has started on this connection.
+        /// </summary>
+        internal void BeginHandshake(string provider, IServerHandshake handshake)
+        {
+            Handshake?.Dispose();
+            Handshake = handshake;
+            HandshakeProvider = provider;
+            State = ConnectionState.Handshaking;
+        }
+
+        /// <summary>
+        /// Installs the session a handshake produced; from here on every message other than an
+        /// initialization goes through it.
+        /// </summary>
+        internal void Establish(ISecureSession session)
+        {
+            Handshake?.Dispose();
+            Handshake = null;
+
+            Session?.Dispose();
+            Session = session;
+            State = ConnectionState.Initialized;
         }
 
         /// <summary>
@@ -152,7 +185,17 @@ namespace OutWit.Communication.Server.Connections
             Inbound.Writer.TryComplete();
             Outbox?.Dispose();
             SendLock.Dispose();
-            m_encryptor?.Dispose();
+            DisposeSecurity();
+        }
+
+        private void DisposeSecurity()
+        {
+            Handshake?.Dispose();
+            Handshake = null;
+            HandshakeProvider = null;
+
+            Session?.Dispose();
+            Session = null;
         }
 
         #endregion
@@ -162,24 +205,21 @@ namespace OutWit.Communication.Server.Connections
         public ITransportServer Transport { get; }
 
         /// <summary>
-        /// The per-connection encryptor, created on first use. Building it eagerly
-        /// in the connection's constructor is what widened the window between the
-        /// transport starting to read and the server subscribing to it, which
-        /// dropped a fast client's first frame. It is only ever touched from the
-        /// connection's own processing loop, so the lazy build is single-threaded
-        /// in practice; the lock is belt and braces.
+        /// The secure session, once the handshake has established one; null before.
         /// </summary>
-        public IEncryptorServer Encryptor
-        {
-            get
-            {
-                if (m_encryptor != null)
-                    return m_encryptor;
+        public ISecureSession? Session { get; private set; }
 
-                lock (m_encryptorLock)
-                    return m_encryptor ??= m_encryptorFactory.CreateEncryptor();
-            }
-        }
+        /// <summary>
+        /// What the session negotiated (provider, suite, legacy or not); null before the
+        /// handshake completes.
+        /// </summary>
+        public SessionSecurityInfo? Security => Session?.Info;
+
+        internal IServerHandshake? Handshake { get; private set; }
+
+        internal string? HandshakeProvider { get; private set; }
+
+        internal int HandshakeFrames { get; set; }
 
         public ConnectionState State { get; set; }
 
@@ -228,14 +268,22 @@ namespace OutWit.Communication.Server.Connections
     }
 
     /// <summary>
-    /// The connection's place in the handshake. Requests are only served in
-    /// <see cref="Authorized"/>; a message that arrives out of this order closes
-    /// the connection.
+    /// The connection's place in the handshake (PROTOCOL-4.md, section 2.4). Requests
+    /// are only served in <see cref="Authorized"/>; a message that arrives out of this
+    /// order closes the connection.
     /// </summary>
     public enum ConnectionState
     {
+        /// <summary>The transport is connected; no handshake frame has arrived.</summary>
         Connected,
+
+        /// <summary>A provider's handshake is in progress.</summary>
+        Handshaking,
+
+        /// <summary>The secure session is established; authorization may follow.</summary>
         Initialized,
+
+        /// <summary>The client authorized; requests are served.</summary>
         Authorized
     }
 }

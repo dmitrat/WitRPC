@@ -1,0 +1,10 @@
+<Project>
+  <!-- Named .props: since SDK 11 the static web assets own <id>.targets in build/ and buildTransitive/.
+       WitRPC 4 runs its post-quantum handshake on BouncyCastle in the browser. The package is
+       not marked trimmable, so without this the whole 5 MB assembly ships with the app;
+       trimmed, what the handshake uses is about 0.7 MB (0.2 MB with Brotli). BouncyCastle
+       trims without warnings (verified under NativeAOT). -->
+  <ItemGroup>
+    <TrimmableAssembly Include="BouncyCastle.Cryptography" />
+  </ItemGroup>
+</Project>

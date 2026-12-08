@@ -1,3 +1,7 @@
+using OutWit.Communication.Security;
+using OutWit.Communication.Security.Aead;
+using OutWit.Communication.Security.Plain;
+using OutWit.Communication.Security.Pq;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
@@ -5,7 +9,6 @@ using System.Net.WebSockets;
 using Microsoft.Extensions.Logging;
 using OutWit.Communication.Client;
 using OutWit.Communication.Client.Authorization;
-using OutWit.Communication.Client.Encryption;
 using OutWit.Communication.Client.WebSocket;
 using OutWit.Communication.Interfaces;
 using OutWit.Communication.Messages;
@@ -118,7 +121,7 @@ namespace OutWit.Communication.Tests.Communication
 
             var client = new WitClient(
                 transport,
-                new EncryptorClientGeneral(),
+                new SecureChannelClientPq(),
                 new AccessTokenProviderStatic(string.Empty),
                 new MessageSerializerJson(),
                 messageSerializer,

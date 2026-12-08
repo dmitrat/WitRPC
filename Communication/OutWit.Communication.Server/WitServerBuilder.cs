@@ -13,7 +13,9 @@ using OutWit.Communication.Serializers;
 using OutWit.Communication.Server.Authorization;
 using OutWit.Communication.Server.Callbacks;
 using OutWit.Communication.Server.Discovery;
-using OutWit.Communication.Server.Encryption;
+using OutWit.Communication.Security;
+using OutWit.Communication.Security.Plain;
+using OutWit.Communication.Security.Pq;
 
 namespace OutWit.Communication.Server
 {
@@ -42,7 +44,8 @@ namespace OutWit.Communication.Server
             if (options.RequestProcessor == null)
                 throw new WitException("Request processor cannot be empty");
 
-            return new WitServer(options.TransportFactory, options.EncryptorFactory, options.TokenValidator, options.ParametersSerializer, options.MessageSerializer,
+            return new WitServer(options.TransportFactory, options.SecurityProviders.ToArray(), options.AllowLegacyProtocol3,
+                options.TokenValidator, options.ParametersSerializer, options.MessageSerializer,
                 options.RequestProcessor, options.DiscoveryServer, options.Logger, options.Timeout, options.Name, options.Description, options.MaxConcurrentRequests,
                 options.HandshakeTimeout, options.CallbackDelivery);
         }
@@ -132,21 +135,72 @@ namespace OutWit.Communication.Server
 
         #region Encryption
 
-        public static WitServerBuilderOptions WithEncryptor(this WitServerBuilderOptions me, IEncryptorServerFactory encryptorFactory)
-        {
-            me.EncryptorFactory = encryptorFactory;
-            return me;
-        }
-
+        /// <summary>
+        /// Accepts only <c>pq-hybrid</c> clients: a hybrid post-quantum key exchange and
+        /// AES-256-GCM records (PROTOCOL-4.md, section 3), with the default suites.
+        /// </summary>
+        /// <param name="me">The options.</param>
+        /// <returns>The options, for chaining.</returns>
         public static WitServerBuilderOptions WithEncryption(this WitServerBuilderOptions me)
         {
-            me.EncryptorFactory = new EncryptorServerFactory<EncryptorServerGeneral>();
+            return me.WithEncryption(_ => { });
+        }
+
+        /// <summary>
+        /// Accepts only <c>pq-hybrid</c> clients, configured by <paramref name="configure"/>:
+        /// suites, a server identity, the AES-GCM backend.
+        /// </summary>
+        /// <param name="me">The options.</param>
+        /// <param name="configure">Adjusts the provider's options.</param>
+        /// <returns>The options, for chaining.</returns>
+        public static WitServerBuilderOptions WithEncryption(this WitServerBuilderOptions me, Action<PqServerOptions> configure)
+        {
+            var pq = new PqServerOptions();
+            configure(pq);
+
+            return me.WithSecurity(new SecureChannelServerPq(pq));
+        }
+
+        /// <summary>
+        /// Accepts only <c>plain</c> clients: no protection, for trusted local IPC. Clients
+        /// must be configured with <c>WithoutEncryption()</c> as well.
+        /// </summary>
+        /// <param name="me">The options.</param>
+        /// <returns>The options, for chaining.</returns>
+        public static WitServerBuilderOptions WithoutEncryption(this WitServerBuilderOptions me)
+        {
+            return me.WithSecurity(new SecureChannelServerPlain());
+        }
+
+        /// <summary>
+        /// Accepts exactly these providers; each client is routed to the one its Hello names.
+        /// Use it for a custom provider, or to accept several at once.
+        /// </summary>
+        /// <param name="me">The options.</param>
+        /// <param name="providers">The providers, at least one.</param>
+        /// <returns>The options, for chaining.</returns>
+        /// <exception cref="ArgumentException">No provider was given.</exception>
+        public static WitServerBuilderOptions WithSecurity(this WitServerBuilderOptions me, params ISecureChannelServer[] providers)
+        {
+            if (providers.Length == 0)
+                throw new ArgumentException("At least one provider is required", nameof(providers));
+
+            me.SecurityProviders.Clear();
+            me.SecurityProviders.AddRange(providers);
             return me;
         }
 
-        public static WitServerBuilderOptions WithoutEncryption(this WitServerBuilderOptions me)
+        /// <summary>
+        /// Also accepts WitRPC 3.x clients, over protocol 3, during a migration window
+        /// (PROTOCOL-4.md, section 5). An encrypting 3.x client is accepted only when the
+        /// server has an encrypting provider, a plain one only when it has <c>plain</c>.
+        /// </summary>
+        /// <param name="me">The options.</param>
+        /// <param name="allow">Whether to accept them.</param>
+        /// <returns>The options, for chaining.</returns>
+        public static WitServerBuilderOptions AllowLegacyProtocol3(this WitServerBuilderOptions me, bool allow = true)
         {
-            me.EncryptorFactory = new EncryptorServerFactory<EncryptorServerPlain>();
+            me.AllowLegacyProtocol3 = allow;
             return me;
         }
 

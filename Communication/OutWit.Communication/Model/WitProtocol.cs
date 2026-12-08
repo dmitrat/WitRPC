@@ -8,6 +8,12 @@ namespace OutWit.Communication.Model
     /// </summary>
     public static class WitProtocol
     {
-        public const int VERSION = 3;
+        public const int VERSION = 4;
+
+        /// <summary>
+        /// The protocol a 4.x server can still accept, only when legacy acceptance is
+        /// enabled explicitly (PROTOCOL-4.md, section 5).
+        /// </summary>
+        public const int LEGACY_VERSION = 3;
     }
 }

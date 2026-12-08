@@ -2,7 +2,6 @@
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
-using OutWit.Communication.Client.Blazor.Encryption;
 using OutWit.Communication.Client;
 using OutWit.Communication.Client.WebSocket.Utils;
 using OutWit.Communication.Model;
@@ -86,16 +85,6 @@ namespace OutWit.Communication.Client.Blazor
 
             try
             {
-                EncryptorClientWeb? encryptor = null;
-
-                if (Options.UseEncryption)
-                {
-                    encryptor = new EncryptorClientWeb(JsRuntime);
-
-                    if (!await encryptor.InitAsync())
-                        throw new InvalidOperationException("Failed to initialize encryption");
-                }
-
                 var client = WitClientBuilder.Build(builder =>
                 {
                     builder.WithWebSocket(apiUrl, Options.BufferSize);
@@ -104,8 +93,10 @@ namespace OutWit.Communication.Client.Blazor
                     builder.WithAccessTokenProvider(TokenProvider);
                     builder.WithTimeout(TimeSpan.FromSeconds(Options.TimeoutSeconds));
 
-                    if (encryptor != null)
-                        builder.WithEncryptor(encryptor);
+                    if (Options.UseEncryption)
+                        builder.WithBrowserEncryption(JsRuntime, Options.ConfigureEncryption);
+                    else
+                        builder.WithoutEncryption();
 
                     ConfigureReconnect(builder);
                     ConfigureRetry(builder);

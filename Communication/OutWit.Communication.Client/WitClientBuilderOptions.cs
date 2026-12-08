@@ -5,10 +5,11 @@ using System.Text;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using OutWit.Communication.Client.Authorization;
-using OutWit.Communication.Client.Encryption;
 using OutWit.Communication.Client.Reconnection;
 using OutWit.Communication.Interfaces;
 using OutWit.Communication.Resilience;
+using OutWit.Communication.Security;
+using OutWit.Communication.Security.Plain;
 using OutWit.Communication.Serializers;
 
 namespace OutWit.Communication.Client
@@ -21,7 +22,7 @@ namespace OutWit.Communication.Client
         {
             ParametersSerializer = new MessageSerializerJson();
             MessageSerializer = new MessageSerializerMemoryPack();
-            Encryptor = new EncryptorClientPlain();
+            Security = new SecureChannelClientPlain();
             TokenProvider = new AccessTokenProviderPlain();
             ReconnectionOptions = new ReconnectionOptions();
             RetryOptions = new RetryOptions();
@@ -40,7 +41,12 @@ namespace OutWit.Communication.Client
         
         public IMessageSerializer MessageSerializer { get; set; }
 
-        public IEncryptorClient Encryptor { get; set; }
+        /// <summary>
+        /// The secure-channel provider. <c>plain</c> by default, as in 3.x, so local IPC needs
+        /// no configuration; set with <c>WithEncryption()</c>, <c>WithoutEncryption()</c> or
+        /// <c>WithSecurity(...)</c>. The server must accept the same provider.
+        /// </summary>
+        public ISecureChannelClient Security { get; set; }
 
         public IAccessTokenProvider TokenProvider { get; set; }
 

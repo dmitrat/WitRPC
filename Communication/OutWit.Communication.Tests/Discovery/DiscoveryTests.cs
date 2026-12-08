@@ -1,11 +1,14 @@
-﻿using System.Net;
+using OutWit.Communication.Security;
+using OutWit.Communication.Security.Aead;
+using OutWit.Communication.Security.Plain;
+using OutWit.Communication.Security.Pq;
+using System.Net;
 using System.Runtime.CompilerServices;
 using OutWit.Communication.Model;
 using OutWit.Communication.Processors;
 using OutWit.Communication.Serializers;
 using OutWit.Communication.Server.Authorization;
 using OutWit.Communication.Server.Discovery;
-using OutWit.Communication.Server.Encryption;
 using OutWit.Communication.Server.WebSocket;
 using OutWit.Communication.Server;
 using OutWit.Communication.Tests.Mock.Interfaces;
@@ -99,7 +102,7 @@ namespace OutWit.Communication.Tests.Discovery
                 BufferSize = 4096
             });
             return new WitServer(serverTransport,
-                new EncryptorServerFactory<EncryptorServerGeneral>(),
+                new ISecureChannelServer[] { new SecureChannelServerPq() },
                 new AccessTokenValidatorStatic(AUTHORIZATION_TOKEN),
                 new MessageSerializerJson(),
                 new MessageSerializerMemoryPack(),

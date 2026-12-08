@@ -31,7 +31,6 @@ Configure the TCP endpoint when building the client. For example:
 using OutWit.Communication.Client;
 using OutWit.Communication.Client.Tcp;
 using OutWit.Communication.Serializers;
-using OutWit.Communication.Client.Encryption;
 
 var client = WitClientBuilder.Build(options =>
 {
@@ -51,7 +50,7 @@ IMyService service = client.GetService<IMyService>();
 
 In this example, the client opens a TCP connection to `example.com:5001`. If your server is on the same machine, you could use `"localhost"` or the machine's local IP address instead of `"example.com"`. The `ConnectAsync` call attempts to establish the socket connection within 5 seconds.
 
-By default, we called `WithEncryption()`, which means the WitRPC protocol will encrypt the request/response payloads at the application layer (using AES/RSA). This is useful if you're running over plaintext TCP. If you plan to use TLS at the transport layer, you might omit this (or use `WithoutEncryption()`).
+By default, we called `WithEncryption()`, which means the WitRPC protocol will encrypt the request/response payloads at the application layer: since 4.0 a hybrid post-quantum key exchange (P-384 + ML-KEM-1024) and AES-256-GCM. This is useful if you're running over plaintext TCP, and it keeps recorded traffic safe from later quantum decryption even where TLS does not. If you plan to use TLS at the transport layer, you might omit this (or use `WithoutEncryption()`).
 
 **Using TLS (Secure TCP):** If the server is configured with TLS (via `WithTcpSecure`), the client should also use `WithTcpSecure` to connect. For example:
 
