@@ -1,5 +1,6 @@
 <Project>
-  <!-- Named .props: since SDK 11 the static web assets own <id>.targets in build/ and buildTransitive/.
+  <!-- Named .targets: the static web assets pack writes its own <id>.props into build/,
+       buildMultiTargeting/ and buildTransitive/ (see _UseJsonManifestPackaging in the csproj).
        WitRPC 4 runs its post-quantum handshake on BouncyCastle in the browser. The package is
        not marked trimmable, so without this the whole 5 MB assembly ships with the app;
        trimmed, what the handshake uses is about 0.7 MB (0.2 MB with Brotli). BouncyCastle

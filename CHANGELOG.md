@@ -7,7 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 > **Note**: Since 2.3.1, package versions diverge per package family. Each section below lists the package versions it produced (verified against csproj `<Version>` values).
 
-## [4.0.0] - Unreleased
+## [Client.Blazor 4.0.1] - Unreleased
+
+### Fixed
+
+- **Apps built with SDK 8, 9 or 10 lost `js/cryptoInterop.js`.** Packed by SDK 11 with a
+  `net11.0` target, 4.0.0 described its static web assets only in SDK 11's new JSON manifest.
+  Older SDKs do not read that manifest, so they published the app without the script, and the
+  browser client never completed the handshake. On the server this shows up as "did not finish the
+  handshake in time". The package is back on the XML `.props` format, which every SDK reads.
+  Verified by publishing a Blazor WebAssembly app with SDK 9, 10 and 11. The BouncyCastle trimming
+  hint moved from `<id>.props` to `<id>.targets`, because the static web assets now own the
+  `.props` name. `publish.yml` refuses to push a package that uses the JSON manifest.
+
+## [4.0.0] - 2026-12-08
 
 Every package moves to 4.0.0 together: protocol 4 is a new wire protocol, and the encryption API
 is new. See [MIGRATION-4.md](MIGRATION-4.md) for the upgrade, [PROTOCOL-4.md](PROTOCOL-4.md) for
