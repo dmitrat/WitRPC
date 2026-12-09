@@ -117,6 +117,34 @@ jobs:
             Copy-Item -Destination "NuGet" -Force
           Write-Host "Collected packages:"; Get-ChildItem NuGet | Select-Object Name
 
+      # A package that carries static web assets must describe them in the XML
+      # .props format. SDK 11 writes a JSON manifest instead when the package
+      # targets net11.0, and apps built with SDK 8-10 then silently ship without
+      # the files (4.0.0 lost cryptoInterop.js this way). The csproj opts out with
+      # _UseJsonManifestPackaging=false; this stops the push if that ever stops working.
+      - name: Check static web asset format
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $bad = $false
+          foreach ($pkg in Get-ChildItem NuGet -Filter *.nupkg) {
+            $zip = [IO.Compression.ZipFile]::OpenRead($pkg.FullName)
+            try {
+              $names = $zip.Entries | ForEach-Object { $_.FullName }
+              if (-not ($names -like 'staticwebassets/*')) { continue }
+              if (-not ($names -contains 'build/Microsoft.AspNetCore.StaticWebAssets.props')) {
+                Write-Host "::error::$($pkg.Name) has static web assets but no build/Microsoft.AspNetCore.StaticWebAssets.props: apps built with SDK 8-10 would not get them."
+                $bad = $true
+              }
+              if ($names -like 'build/*.PackageAssets.json') {
+                Write-Host "::error::$($pkg.Name) uses the SDK 11 JSON static web assets manifest."
+                $bad = $true
+              }
+            } finally { $zip.Dispose() }
+          }
+          if ($bad) { exit 1 }
+          Write-Host "Static web asset format OK."
+
       - name: Add GitHub Packages source
         if: github.event.inputs.pushToGitHubPackages == 'true'
         run: >
