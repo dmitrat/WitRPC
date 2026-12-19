@@ -12,8 +12,8 @@ reasons and the plan are in [ROADMAP-v4.md](ROADMAP-v4.md).
 | `WithoutEncryption()` on both sides | The same call. It selects `plain`. Local IPC keeps working with no other change. |
 | No encryption call at all (the default) | Still `plain` on both sides, as in 3.x. InterProcess needs no change. |
 | `WithEncryptor(...)` / a custom `IEncryptorClient` / `IEncryptorServer` | Gone. Implement `ISecureChannelClient` / `ISecureChannelServer` and pass it to `WithSecurity(...)`. See "Custom encryption". |
-| `WithBouncyCastleEncryption()` | Gone, along with the two `*.Encryption.BouncyCastle` packages. Use `WithEncryption()`; BouncyCastle is part of the core now. For a runtime without `AesGcm`, add `pq => pq.WithAeadBackend(AeadBackendManaged.INSTANCE)`. |
-| Blazor `ChannelFactory` (`UseEncryption = true`) | No change. In the browser the handshake runs in managed code and AES-GCM in Web Crypto. |
+| `WithBouncyCastleEncryption()` | Gone, along with the two `*.Encryption.BouncyCastle` packages. Use `WithEncryption()`; BouncyCastle is part of the core now. On a runtime without `AesGcm` the managed AES-GCM is picked automatically. |
+| Blazor `ChannelFactory` (`UseEncryption = true`) | No change in code. Use `OutWit.Communication.Client.Blazor` 4.0.1 or later: an app built with SDK 8, 9 or 10 never completes the handshake with 4.0.0. |
 | Blazor: `new EncryptorClientWeb(js)` + `WithEncryptor(...)` | `builder.WithBrowserEncryption(js)`. |
 | net6.0 / net7.0 targets | Dropped. WitRPC 4 targets net8.0, net9.0, net10.0 and net11.0. |
 
@@ -37,8 +37,11 @@ with a log line that says the server must be updated.
 
 2. **Then the clients**, at their own pace.
 
-3. **Then turn legacy acceptance off** (remove the call). A 3.x client is then refused with a
-   message it can display: "The server speaks protocol 4; update the client to WitRPC 4".
+3. **Then turn legacy acceptance off** (remove the call). A 3.x client is then refused with the
+   reason "The server speaks protocol 4; update the client to WitRPC 4". Look for it in the
+   server log, where it always appears. The client usually logs it too, but over TCP its first
+   attempt can end with "Connection was lost before a response arrived" instead: the server
+   closes the connection right after the refusal, and the client may notice that first.
 
 A server and its own Blazor UI move together; the UI needs no legacy window except for tabs
 left open on the old build.
@@ -105,8 +108,8 @@ public sealed class MyServer : ISecureChannelServer
 }
 ```
 
-`IClientHandshake.Start()` returns the first body; `ProcessAsync` consumes each reply and
-returns the next step, until a `HandshakeStep.Complete(session)`. The session implements
+`IClientHandshake.Start()` returns the first step, `HandshakeStep.Reply(body)`; `ProcessAsync`
+consumes each reply and returns the next step, until a `HandshakeStep.Complete(session)`. The session implements
 `ISecureSession.SealAsync` / `OpenAsync` for every later message. Register with
 `options.WithSecurity(new MyClient())` and `options.WithSecurity(new MyServer())`; a server
 can accept several providers at once and routes each client by id.
