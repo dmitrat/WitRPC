@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 > **Note**: Since 2.3.1, package versions diverge per package family. Each section below lists the package versions it produced (verified against csproj `<Version>` values).
 
-## [Client.Blazor 4.0.1] - Unreleased
+## [Client.Blazor 4.0.1] - 2026-12-09
 
 ### Fixed
 
