@@ -220,6 +220,46 @@ namespace OutWit.Communication.Tests.Communication
         }
 
         [TestCase(TransportType.Pipes, SerializerType.Json)]
+        public async Task ClientWithAutoReconnectComesBackAfterEveryServerRestartTest(TransportType transportType, SerializerType serializerType)
+        {
+            var testName = $"{nameof(ClientWithAutoReconnectComesBackAfterEveryServerRestartTest)}{transportType}{serializerType}";
+
+            using var reconnected = new SemaphoreSlim(0);
+
+            var server = Shared.GetServer(transportType, serializerType, 1, testName);
+            server.StartWaitingForConnection();
+
+            var client = Shared.GetClientWithReconnection(transportType, serializerType, testName, options =>
+            {
+                options.Enabled = true;
+                options.MaxAttempts = 20;
+                options.InitialDelay = TimeSpan.FromMilliseconds(200);
+                options.BackoffMultiplier = 1.2;
+            });
+            client.Reconnected += _ => reconnected.Release();
+
+            Assert.That(await client.ConnectAsync(TimeSpan.FromSeconds(5), CancellationToken.None), Is.True);
+
+            // The second restart is the point: the client reconnects the same transport object, and
+            // a loss it does not report leaves the client "Connected" to nobody.
+            for (var restart = 1; restart <= 3; restart++)
+            {
+                server.StopWaitingForConnection();
+                server.Dispose();
+
+                server = Shared.GetServer(transportType, serializerType, 1, testName);
+                server.StartWaitingForConnection();
+
+                Assert.That(await reconnected.WaitAsync(TimeSpan.FromSeconds(15)), Is.True, $"the client came back after restart {restart}");
+                Assert.That(client.ConnectionState, Is.EqualTo(ReconnectionState.Connected));
+                Assert.That(Shared.GetServiceDynamic(client).RequestData($"after {restart}"), Is.EqualTo($"after {restart}"));
+            }
+
+            await client.Disconnect();
+            server.StopWaitingForConnection();
+        }
+
+        [TestCase(TransportType.Pipes, SerializerType.Json)]
         public async Task ClientWithAutoReconnectFailsAfterMaxAttempts(TransportType transportType, SerializerType serializerType)
         {
             var testName = $"{nameof(ClientWithAutoReconnectFailsAfterMaxAttempts)}{transportType}{serializerType}";

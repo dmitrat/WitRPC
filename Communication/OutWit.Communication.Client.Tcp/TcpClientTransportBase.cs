@@ -40,24 +40,30 @@ namespace OutWit.Communication.Client.Tcp
         {
             // Latency over throughput: RPC frames are small and must not wait
             // for the Nagle timer or the peer's delayed ACK.
-            Client = new TcpClient { NoDelay = true };
+            var client = new TcpClient { NoDelay = true };
+            Client = client;
 
             try
             {
                 if (string.IsNullOrEmpty(Options.Host) || Options.Port == null)
                     return false;
 
-                await Client.ConnectAsync(Options.Host, Options.Port.Value, cancellationToken);
+                await client.ConnectAsync(Options.Host, Options.Port.Value, cancellationToken);
 
-                Stream = CreateStream();
+                var stream = CreateStream();
+                Stream = stream;
 
+                // A new connection: its loss is reported once, whatever became of the one before.
+                Interlocked.Exchange(ref m_disposed, 0);
                 IsListening = true;
 
-                _ = Task.Run(ListenForIncomingData);
+                _ = Task.Run(() => ListenForIncomingData(client, stream));
                 return true;
             }
             catch
             {
+                // After a loss Dispose has nothing left to do, so the failed socket goes here.
+                client.Dispose();
                 Dispose();
                 return false;
             }
@@ -99,18 +105,15 @@ namespace OutWit.Communication.Client.Tcp
 
         #region Functions
 
-        private async Task ListenForIncomingData()
+        private async Task ListenForIncomingData(TcpClient client, Stream stream)
         {
-            if (Client == null || Stream == null)
-                return;
-
             var lengthBuffer = new byte[sizeof(int)];
 
             try
             {
-                while (IsListening && Client.Connected)
+                while (IsListening && client.Connected)
                 {
-                    byte[]? dataBuffer = await StreamFrameReader.ReadFrameAsync(Stream, lengthBuffer, Options.MaxMessageSize);
+                    byte[]? dataBuffer = await StreamFrameReader.ReadFrameAsync(stream, lengthBuffer, Options.MaxMessageSize);
                     if (dataBuffer == null)
                         throw new WitExceptionTransport($"Server disconnected");
 
@@ -122,8 +125,15 @@ namespace OutWit.Communication.Client.Tcp
             }
             catch (Exception)
             {
-                Dispose();
+                OnLost(client);
             }
+        }
+
+        private void OnLost(TcpClient client)
+        {
+            // A read loop that ends late must not take down the connection made after it.
+            if (ReferenceEquals(Client, client))
+                Dispose();
         }
 
         #endregion
