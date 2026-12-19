@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.IO.MemoryMappedFiles;
+using System.IO.Pipes;
 using System.Threading;
 using System.Threading.Channels;
 using OutWit.Communication.Interfaces;
@@ -319,6 +320,30 @@ namespace OutWit.Communication.Tests.Transports
             await second.WaitForClientAsync();
             await secondClient.SendBytesAsync(Frame(2, 64));
             Assert.That(await secondSink.NextAsync(), Is.EqualTo(Frame(2, 64)));
+        }
+
+        #endregion
+
+        #region Pipes Tests
+
+        [Test]
+        public async Task PipeServerTakesClientsOnceABusyInstanceIsFreeTest()
+        {
+            var server = Server(TransportType.Pipes, Name(TransportType.Pipes), echo: true);
+
+            // The system frees the instance of a client that left a moment late; here it is held on purpose.
+            var leaving = new NamedPipeServerStream(Shared.ChannelName(server.Name), PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+            server.Start();
+            await Task.Delay(100);
+            await leaving.DisposeAsync();
+
+            var client = Client(TransportType.Pipes, server.Name);
+            var sink = new TransportSink(client);
+
+            Assert.That(await ConnectAsync(client), Is.True, "the server stopped taking clients");
+            await server.WaitForClientAsync();
+            await client.SendBytesAsync(Frame(1, 64));
+            Assert.That(await sink.NextAsync(), Is.EqualTo(Frame(1, 64)));
         }
 
         #endregion
