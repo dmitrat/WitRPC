@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ObjectDisposedException (SemaphoreSlim)` in the log, and `SendFailed` instead of `Sent` for a
   targeted callback. Present since 3.0.
 
+- **A pipe server could stop taking clients for good** (`Server.Pipes`). With every place taken, a
+  client that left and came back at once met "all pipe instances are busy" on the server's side,
+  because Windows frees the instance a moment after its handle is disposed; that ended the accept
+  loop. The server now tries again until the place is there. Present since the first pipe server.
+
 ### Changed
 
 - `Client.Blazor` 4.0.2 and `Server.WebSocket` / `Server.Tcp` / `Server.Pipes` / `Server.MMF` /
