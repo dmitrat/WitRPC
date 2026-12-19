@@ -184,8 +184,11 @@ namespace OutWit.Communication.Server.Connections
 
             Inbound.Writer.TryComplete();
             Outbox?.Dispose();
-            SendLock.Dispose();
             DisposeSecurity();
+
+            // SendLock is not disposed: the writer may hold it right now, about to release it
+            // after a frame the client has read and answered by leaving. A disposed semaphore
+            // would turn that sent frame into a failed one. It holds no handle to give back.
         }
 
         private void DisposeSecurity()

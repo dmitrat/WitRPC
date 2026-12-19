@@ -147,6 +147,28 @@ namespace OutWit.Communication.Tests.Connections
             Assert.That(WaitUntil(() => neighbour.WrittenFrames == 13), Is.True);
         }
 
+        [Test]
+        public void ClientThatLeavesOnItsLastFrameIsNoSendFailureTest()
+        {
+            using var context = CreateContext();
+            var transport = context.Connect();
+
+            // The frame is out; the client reads it and leaves before the writer is back from the
+            // write, so the connection is disposed while the writer still holds the send lock.
+            transport.FrameWritten += transport.Dispose;
+
+            CallbackDeliveryReport report;
+            using (var scope = CallbackScope.Target(transport.Id))
+            {
+                context.Processor.InvokeCallback(new WitRequest { MethodName = "last" });
+                report = scope.Completion.GetAwaiter().GetResult();
+            }
+
+            Assert.That(transport.WrittenFrames, Is.EqualTo(3), "handshake x2, the callback");
+            Assert.That(report.Outcomes.Single().Status, Is.EqualTo(CallbackDeliveryStatus.Sent));
+            Assert.That(context.Logger.Contains(LogLevel.Error, "Failed to send"), Is.False, "a frame that went out is not reported as failed");
+        }
+
         #endregion
 
         #region Bound Tests

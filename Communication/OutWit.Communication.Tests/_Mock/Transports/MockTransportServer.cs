@@ -19,6 +19,11 @@ namespace OutWit.Communication.Tests.Mock.Transports
 
         public event TransportEventHandler Disconnected = delegate { };
 
+        /// <summary>
+        /// A frame is on the wire and the write has not returned yet.
+        /// </summary>
+        public event Action FrameWritten = delegate { };
+
         #endregion
 
         #region Fields
@@ -111,6 +116,7 @@ namespace OutWit.Communication.Tests.Mock.Transports
 
             m_sent.Enqueue(data);
             Interlocked.Increment(ref m_writtenFrames);
+            FrameWritten();
         }
 
         public void Dispose()

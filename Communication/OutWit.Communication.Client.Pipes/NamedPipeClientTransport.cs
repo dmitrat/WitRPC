@@ -51,24 +51,28 @@ namespace OutWit.Communication.Client.Pipes
         {
             InitPipe();
 
-            if (Stream == null)
+            var stream = Stream;
+            if (stream == null)
                 return false;
 
             try
             {
                 if(timeout == TimeSpan.Zero)
-                    await Stream.ConnectAsync(cancellationToken);
+                    await stream.ConnectAsync(cancellationToken);
                 else
-                    await Stream.ConnectAsync((int)timeout.TotalMilliseconds, cancellationToken);
+                    await stream.ConnectAsync((int)timeout.TotalMilliseconds, cancellationToken);
 
+                // A new connection: its loss is reported once, whatever became of the one before.
+                Interlocked.Exchange(ref m_disposed, 0);
                 IsListening = true;
 
-                _ = Task.Run(ListenForIncomingData);
+                _ = Task.Run(() => ListenForIncomingData(stream));
 
                 return true;
             }
             catch (Exception)
             {
+                stream.Dispose();
                 return false;
             }
         }
@@ -106,18 +110,15 @@ namespace OutWit.Communication.Client.Pipes
 
         #region Functions
 
-        private async Task ListenForIncomingData()
+        private async Task ListenForIncomingData(NamedPipeClientStream stream)
         {
-            if (Stream == null)
-                return;
-
             var lengthBuffer = new byte[sizeof(int)];
 
             try
             {
-                while (IsListening && Stream.IsConnected)
+                while (IsListening && stream.IsConnected)
                 {
-                    byte[]? dataBuffer = await StreamFrameReader.ReadFrameAsync(Stream, lengthBuffer, Options.MaxMessageSize);
+                    byte[]? dataBuffer = await StreamFrameReader.ReadFrameAsync(stream, lengthBuffer, Options.MaxMessageSize);
                     if (dataBuffer == null)
                         throw new WitExceptionTransport($"Server disconnected");
 
@@ -129,8 +130,15 @@ namespace OutWit.Communication.Client.Pipes
             }
             catch (Exception)
             {
-                Dispose();
+                OnLost(stream);
             }
+        }
+
+        private void OnLost(NamedPipeClientStream stream)
+        {
+            // A read loop that ends late must not take down the connection made after it.
+            if (ReferenceEquals(Stream, stream))
+                Dispose();
         }
 
         #endregion

@@ -2,7 +2,7 @@
 
   <PropertyGroup>
 	  <TargetFrameworks>net11.0;net10.0;net9.0;net8.0</TargetFrameworks>
-	  <Version>4.0.0</Version>
+	  <Version>4.0.1</Version>
 
 	  <Description>TCP transport server for WitRPC, enabling a server to host services over a TCP port (supports plaintext or TLS-secured connections).</Description>
 	  <PackageTags>OutWit;Communication;WitCom;Server;TCP</PackageTags>
