@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 > **Note**: Since 2.3.1, package versions diverge per package family. Each section below lists the package versions it produced (verified against csproj `<Version>` values).
 
+## [Client.WebSocket / Client.Tcp / Client.Pipes 4.0.1, Client.Blazor 4.0.2, Server 4.0.1 and the packages on it 4.0.1] - unreleased
+
+### Fixed
+
+- **A client noticed only the first loss of its connection** (`Client.WebSocket`, `Client.Tcp`,
+  `Client.Pipes`). `WitClient` keeps one transport object for its whole life and reconnects it, but
+  the transport reported its `Disconnected` once in that life. After the second loss the client said
+  `Connected` for ever, never reconnected, and every call ran into its timeout. After a failed first
+  connect even the first loss went unseen (WebSocket and TCP). Each connection now reports its own
+  loss, once. `Client.MMF` was never affected. Present since 3.0.
+- The socket or pipe of a failed reconnect attempt is released at once instead of being left to the
+  garbage collector.
+- **A frame that went out was reported as failed when the client left on it** (`Server`). A client
+  that reads its last answer and disconnects could have its connection disposed while the writer was
+  still on its way back from the write: `Failed to send message to client ...
+  ObjectDisposedException (SemaphoreSlim)` in the log, and `SendFailed` instead of `Sent` for a
+  targeted callback. Present since 3.0.
+
+### Changed
+
+- `Client.Blazor` 4.0.2 and `Server.WebSocket` / `Server.Tcp` / `Server.Pipes` / `Server.MMF` /
+  `Server.Rest` / `Server.DependencyInjection` / `InterProcess.Agent` 4.0.1 have no code change. They
+  are republished so that their dependency floor moves to the fixed `Client.WebSocket` and `Server`.
+
 ## [Client.Blazor 4.0.1] - 2026-12-09
 
 ### Fixed
