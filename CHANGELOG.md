@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 > **Note**: Since 2.3.1, package versions diverge per package family. Each section below lists the package versions it produced (verified against csproj `<Version>` values).
 
+## [Client.WebSocket 3.1.1] - unreleased
+
+### Fixed
+
+- **A client noticed only the first loss of its connection.** `WitClient` keeps one transport object for its whole life and reconnects it, but the WebSocket transport reported its `Disconnected` once in that life. After the second loss the client said `Connected` for ever, never reconnected, and every call ran into its timeout; after a failed first connect even the first loss went unseen. Seen in the field on a notebook that slept: its connection was dead for eight hours and the program on it held it for a good one. Each connection now reports its own loss, once, and a read loop that ends late cannot take down the connection made after it. Present since 3.0; the same fix as in `Client.WebSocket` 4.0.1. `Client.Tcp` and `Client.Pipes` 3.x have the defect too and are fixed in 4.0.1 only.
+- The socket of a failed reconnect attempt is released at once instead of being left to the garbage collector.
+
 ## [3.2 wave: Server.WebSocket / Server.Tcp / Server.Pipes / Server.MMF / Server.Encryption.BouncyCastle / InterProcess.Agent 3.2.0, Server.DependencyInjection 3.2.2, Server.Rest 3.2.4] - 2026-09-08
 
 ### Changed

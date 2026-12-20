@@ -252,6 +252,36 @@ namespace OutWit.Communication.Tests.Transports
             Assert.That(await sink.WaitForDisconnectAsync(), Is.True, "client transport did not see the server leave");
         }
 
+        // A client keeps one transport object for its whole life and reconnects it after a loss
+        // (WitClient's automatic reconnection), so every loss has to be seen, not the first alone.
+        // On the 3.x line that holds for MMF, which never had the defect, and WebSocket; the pipe and TCP
+        // transports have it fixed in 4.0.1.
+        [TestCase(TransportType.MMF)]
+        [TestCase(TransportType.WebSocket)]
+        public async Task EveryLossOfOneClientIsSeenTest(TransportType transportType)
+        {
+            var server = Server(transportType, Name(transportType), echo: true);
+            server.Start();
+
+            var client = Client(transportType, server.Name);
+
+            await AssertLossesAreSeenAsync(server, client, losses: 3);
+        }
+
+        [TestCase(TransportType.MMF)]
+        [TestCase(TransportType.WebSocket)]
+        public async Task ALossAfterAFailedConnectIsSeenTest(TransportType transportType)
+        {
+            var server = Server(transportType, Name(transportType), echo: true);
+            var client = Client(transportType, server.Name);
+
+            Assert.That(await client.ConnectAsync(TimeSpan.FromSeconds(1), CancellationToken.None), Is.False, "nobody listens yet");
+
+            server.Start();
+
+            await AssertLossesAreSeenAsync(server, client, losses: 2);
+        }
+
         [TestCase(TransportType.MMF)]
         [TestCase(TransportType.Pipes)]
         [TestCase(TransportType.Tcp)]
@@ -441,6 +471,26 @@ namespace OutWit.Communication.Tests.Transports
             var client = Shared.GetClientTransport(transportType, name);
             m_disposables.Add(client);
             return client;
+        }
+
+        private static async Task AssertLossesAreSeenAsync(ServerHarness server, ITransportClient client, int losses)
+        {
+            for (int loss = 1; loss <= losses; loss++)
+            {
+                server.ExpectNextClient();
+                using var sink = new TransportSink(client);
+
+                Assert.That(await ConnectAsync(client), Is.True, $"connection {loss}");
+
+                ITransportServer serverTransport = await server.WaitForClientAsync();
+
+                await client.SendBytesAsync(Frame(loss, 64));
+                Assert.That(await sink.NextAsync(), Is.EqualTo(Frame(loss, 64)), $"connection {loss} carries frames");
+
+                serverTransport.Dispose();
+
+                Assert.That(await sink.WaitForDisconnectAsync(), Is.True, $"the client did not see loss {loss}");
+            }
         }
 
         private static Task<bool> ConnectAsync(ITransportClient client)
