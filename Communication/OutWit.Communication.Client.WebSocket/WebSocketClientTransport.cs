@@ -38,7 +38,8 @@ namespace OutWit.Communication.Client.WebSocket
 
         public async Task<bool> ConnectAsync(TimeSpan timeout, CancellationToken cancellationToken)
         {
-            Client = new ClientWebSocket();
+            var client = new ClientWebSocket();
+            Client = client;
 
             try
             {
@@ -53,14 +54,18 @@ namespace OutWit.Communication.Client.WebSocket
                     await Client.ConnectAsync(new Uri(Options.Url), timeoutToken.Token);
                 }
 
+                // A new connection: its loss is reported once, whatever became of the one before.
+                Interlocked.Exchange(ref m_disposed, 0);
                 IsListening = true;
 
-                _ = Task.Run(ListenForIncomingData);
+                _ = Task.Run(() => ListenForIncomingData(client));
 
                 return true;
             }
             catch(Exception)
             {
+                // After a loss Dispose has nothing left to do, so the failed socket goes here.
+                client.Dispose();
                 Dispose();
                 return false;
             }
@@ -122,26 +127,23 @@ namespace OutWit.Communication.Client.WebSocket
 
         #region Functions
 
-        private async Task ListenForIncomingData()
+        private async Task ListenForIncomingData(ClientWebSocket client)
         {
-            if (Client == null)
-                return;
-
             var buffer = new byte[Options.BufferSize];
             using var memoryStream = new MemoryStream();
 
             try
             {
-                while (IsListening && Client.State == WebSocketState.Open)
+                while (IsListening && client.State == WebSocketState.Open)
                 {
                     WebSocketReceiveResult result;
                     do
                     {
-                        result = await Client.ReceiveAsync(new ArraySegment<byte>(buffer), CancellationToken.None);
+                        result = await client.ReceiveAsync(new ArraySegment<byte>(buffer), CancellationToken.None);
 
                         if (result.MessageType == WebSocketMessageType.Close)
                         {
-                            Dispose();
+                            OnLost(client);
                             return;
                         }
 
@@ -166,8 +168,15 @@ namespace OutWit.Communication.Client.WebSocket
             }
             catch (Exception)
             {
-                Dispose();
+                OnLost(client);
             }
+        }
+
+        private void OnLost(ClientWebSocket client)
+        {
+            // A read loop that ends late must not take down the connection made after it.
+            if (ReferenceEquals(Client, client))
+                Dispose();
         }
 
         #endregion
