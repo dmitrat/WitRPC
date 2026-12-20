@@ -52,6 +52,16 @@ namespace OutWit.Communication.Client
 
         private ISecureSession? m_session;
 
+        private readonly object m_stateLock = new();
+
+        // Set when the transport reports a loss, cleared when it is asked for a connection: a loss that
+        // comes while the handshake ends must not be followed by the state "Connected".
+        private bool m_isLost;
+
+        // Set by Disconnect, cleared by ConnectAsync: the end of a connection that was closed on purpose is
+        // no loss to come back from.
+        private bool m_isClosing;
+
         private readonly Channel<byte[]> m_inbound = Channel.CreateUnbounded<byte[]>(
             new UnboundedChannelOptions { SingleReader = true });
 
@@ -214,7 +224,10 @@ namespace OutWit.Communication.Client
         {
             ConnectionTimeout = timeout;
 
-            if (!await Transport.ConnectAsync(timeout, cancellationToken))
+            lock (m_stateLock)
+                m_isClosing = false;
+
+            if (!await ConnectTransportAsync(timeout, cancellationToken))
                 return false;
 
             if (!await ProcessInitialization(timeout))
@@ -223,9 +236,31 @@ namespace OutWit.Communication.Client
             if (!await ProcessAuthorization(timeout))
                 return false;
 
-            ConnectionState = ReconnectionState.Connected;
+            return TryBeConnected();
+        }
 
-            return true;
+        private Task<bool> ConnectTransportAsync(TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            lock (m_stateLock)
+                m_isLost = false;
+
+            return Transport.ConnectAsync(timeout, cancellationToken);
+        }
+
+        /// <summary>
+        /// Ends a handshake that came through. The connection may be gone again by now, or closed by
+        /// its owner; the transport has reported that and will not report it once more.
+        /// </summary>
+        private bool TryBeConnected()
+        {
+            lock (m_stateLock)
+            {
+                if (m_isLost || m_isClosing)
+                    return false;
+
+                ConnectionState = ReconnectionState.Connected;
+                return true;
+            }
         }
 
         public async Task<bool> ReconnectAsync(TimeSpan timeout, CancellationToken cancellationToken)
@@ -239,6 +274,9 @@ namespace OutWit.Communication.Client
 
         public async Task Disconnect()
         {
+            lock (m_stateLock)
+                m_isClosing = true;
+
             // Cancel any ongoing reconnection
             await StopReconnectionAsync();
 
@@ -431,15 +469,20 @@ namespace OutWit.Communication.Client
                 return;
             }
 
-            if (ConnectionState == ReconnectionState.Reconnecting)
-                return;
+            CancellationToken token;
+            lock (m_stateLock)
+            {
+                if (m_isClosing || ConnectionState == ReconnectionState.Reconnecting)
+                    return;
 
-            ConnectionState = ReconnectionState.Reconnecting;
+                ConnectionState = ReconnectionState.Reconnecting;
+                token = ReconnectionCts.Token;
+            }
+
             Logger?.LogInformation("Starting automatic reconnection");
 
             Exception? lastException = null;
             var attempt = 0;
-            var token = ReconnectionCts.Token;
 
             while (!token.IsCancellationRequested)
             {
@@ -471,15 +514,24 @@ namespace OutWit.Communication.Client
 
                     var timeout = ConnectionTimeout ?? TimeSpan.FromSeconds(30);
                     
-                    if (await Transport.ConnectAsync(timeout, token) &&
+                    if (await ConnectTransportAsync(timeout, token) &&
                         await ProcessInitialization(timeout) &&
                         await ProcessAuthorization(timeout))
                     {
-                        ConnectionState = ReconnectionState.Connected;
-                        Logger?.LogInformation($"Reconnection successful after {attempt} attempts");
-                        ReconnectionOptions.OnReconnected?.Invoke();
-                        Reconnected(this);
-                        return;
+                        // Stopped while the attempt was under way: nobody wants the connection any more.
+                        if (token.IsCancellationRequested)
+                        {
+                            await Transport.Disconnect();
+                            break;
+                        }
+
+                        if (TryBeConnected())
+                        {
+                            Logger?.LogInformation($"Reconnection successful after {attempt} attempts");
+                            ReconnectionOptions.OnReconnected?.Invoke();
+                            Reconnected(this);
+                            return;
+                        }
                     }
                 }
                 catch (OperationCanceledException)
@@ -613,7 +665,13 @@ namespace OutWit.Communication.Client
 
         private async void OnServerDisconnected(Guid sender)
         {
-            var wasConnected = ConnectionState == ReconnectionState.Connected;
+            bool isToComeBack;
+            lock (m_stateLock)
+            {
+                m_isLost = true;
+                isToComeBack = ConnectionState == ReconnectionState.Connected && !m_isClosing
+                               && ReconnectionOptions.Enabled && ReconnectionOptions.ReconnectOnDisconnect;
+            }
 
             // The responses to anything still in flight died with the connection;
             // fail those calls now rather than letting them wait forever.
@@ -628,12 +686,14 @@ namespace OutWit.Communication.Client
             Disconnected(sender);
 
             // Start reconnection if was connected and auto-reconnect is enabled
-            if (wasConnected && ReconnectionOptions.Enabled && ReconnectionOptions.ReconnectOnDisconnect)
+            if (isToComeBack)
             {
                 await StartReconnectionAsync();
             }
-            else
+            else if (ConnectionState != ReconnectionState.Reconnecting)
             {
+                // A loss in the middle of a reconnection leaves the state to the reconnection, which goes
+                // on: under "Disconnected" nobody could stop it.
                 ConnectionState = ReconnectionState.Disconnected;
             }
         }
