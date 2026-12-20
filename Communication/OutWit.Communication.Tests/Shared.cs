@@ -66,7 +66,7 @@ namespace OutWit.Communication.Tests
         /// the port through this cache, and a restart test reuses its port.
         /// Ports are process-local, so parallel TFM hosts cannot collide here.
         /// </summary>
-        private static int PortFor(string key)
+        internal static int PortFor(string key)
         {
             lock (PORT_LOCK)
             {

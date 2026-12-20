@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 > **Note**: Since 2.3.1, package versions diverge per package family. Each section below lists the package versions it produced (verified against csproj `<Version>` values).
 
-## [Client 4.0.1, Client.WebSocket 4.0.2, Client.Blazor 4.0.3] - unreleased
+## [Client 4.0.1, Client.WebSocket 4.0.2, Client.Tcp 4.0.2, Client.Blazor 4.0.3] - unreleased
 
 ### Added
 
@@ -23,6 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A cancelled token did not end a connect.** With a timeout, which is how every client connects, the
+  WebSocket transport looked only at the timeout, and no transport's client looked at the token during the
+  handshake and the authorization (`Client`, `Client.WebSocket`). Over TCP with TLS, a server that took the
+  connection and said nothing held the connect for good (`Client.Tcp`). The token now ends the attempt at
+  whatever step it stands, the wait for an access token included, and the connection is closed at once:
+  `ConnectAsync` returns false, as it did for a cancelled attempt before. `StopReconnectionAsync` ends an
+  attempt that is under way the same way, and `ReconnectAsync` does not wait for the server to answer the
+  close of the old connection.
 - **A send on a closed WebSocket said nothing** (`Client.WebSocket`). It returned as if the bytes had
   left, and the caller waited its whole timeout. It throws `WitExceptionTransport` now, and a call fails
   at once with `TransportError`.

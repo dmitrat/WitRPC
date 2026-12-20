@@ -50,7 +50,12 @@ namespace OutWit.Communication.Client.Tcp
 
                 await client.ConnectAsync(Options.Host, Options.Port.Value, cancellationToken);
 
-                var stream = CreateStream();
+                // A TLS handshake knows no token; the closed socket ends it.
+                Stream stream;
+                using (cancellationToken.Register(client.Dispose))
+                    stream = CreateStream();
+
+                cancellationToken.ThrowIfCancellationRequested();
                 Stream = stream;
 
                 // A new connection: its loss is reported once, whatever became of the one before.
