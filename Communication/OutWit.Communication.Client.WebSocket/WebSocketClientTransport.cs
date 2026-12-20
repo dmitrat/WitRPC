@@ -10,6 +10,13 @@ namespace OutWit.Communication.Client.WebSocket
 {
     public class WebSocketClientTransport : ITransportClient
     {
+        #region Constants
+
+        // A peer that is there answers a close in one round trip; one that is gone never does.
+        private static readonly TimeSpan CLOSE_LIMIT = TimeSpan.FromSeconds(5);
+
+        #endregion
+
         #region Events
 
         public event TransportDataEventHandler Callback = delegate { };
@@ -39,6 +46,7 @@ namespace OutWit.Communication.Client.WebSocket
         public async Task<bool> ConnectAsync(TimeSpan timeout, CancellationToken cancellationToken)
         {
             var client = new ClientWebSocket();
+            KeepAlive(client);
             Client = client;
 
             try
@@ -78,8 +86,10 @@ namespace OutWit.Communication.Client.WebSocket
 
         public async Task SendBytesAsync(byte[] data)
         {
+            // Said, not swallowed: a caller that is not told waits its whole timeout for an answer to
+            // something that never left.
             if (Client == null || Client.State != WebSocketState.Open)
-                return;
+                throw new WitExceptionTransport("The WebSocket connection is not open");
 
             try
             {
@@ -112,7 +122,11 @@ namespace OutWit.Communication.Client.WebSocket
             try
             {
                 if (Client != null && Client.State == WebSocketState.Open)
-                    await Client.CloseAsync(WebSocketCloseStatus.NormalClosure, "Client disconnecting", CancellationToken.None);
+                {
+                    // The token cuts the connection when it runs out, so this ends on a dead line too.
+                    using var limit = new CancellationTokenSource(CLOSE_LIMIT);
+                    await Client.CloseAsync(WebSocketCloseStatus.NormalClosure, "Client disconnecting", limit.Token);
+                }
             }
             catch (Exception)
             {
@@ -126,6 +140,17 @@ namespace OutWit.Communication.Client.WebSocket
         #endregion
 
         #region Functions
+
+        private void KeepAlive(ClientWebSocket client)
+        {
+            if (OperatingSystem.IsBrowser())
+                return;
+
+            client.Options.KeepAliveInterval = Options.KeepAliveInterval;
+#if NET9_0_OR_GREATER
+            client.Options.KeepAliveTimeout = Options.KeepAliveTimeout;
+#endif
+        }
 
         private async Task ListenForIncomingData(ClientWebSocket client)
         {

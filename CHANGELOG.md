@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 > **Note**: Since 2.3.1, package versions diverge per package family. Each section below lists the package versions it produced (verified against csproj `<Version>` values).
 
+## [Client 4.0.1, Client.WebSocket 4.0.2, Client.Blazor 4.0.3] - unreleased
+
+### Added
+
+- **`KeepAliveInterval` and `KeepAliveTimeout` on `WebSocketClientTransportOptions`**: 30 seconds and two
+  minutes by default. A connection that died without a word - a machine that slept, a router that forgot
+  it - used to be noticed only when the system gave the socket up, after a quarter of an hour or more.
+  Now the client asks the server for a sign of life (a WebSocket ping, answered by every server of any
+  version without help from WitRPC) and reports the loss when none comes. Two minutes, because the ping
+  waits behind everything sent before it: a full send buffer of 4 MB over half a megabit a second takes
+  one of them, so a large upload over a thin line is not cut. `Timeout.InfiniteTimeSpan` turns it off.
+  The timeout needs .NET 9 or later. There is no counterpart in `Server.WebSocket`: `HttpListener` offers
+  an interval but no timeout, and the server's keep-alive frames expect no answer.
+
+### Fixed
+
+- **A send on a closed WebSocket said nothing** (`Client.WebSocket`). It returned as if the bytes had
+  left, and the caller waited its whole timeout. It throws `WitExceptionTransport` now, and a call fails
+  at once with `TransportError`.
+- **`Disconnect` waited for the server's answer without a limit** (`Client.WebSocket`). On a dead line
+  that is as long as the system keeps the socket. The connection is cut after five seconds.
+- **A connection lost in the instant before it counted as made stayed `Connected`** (`Client`). The
+  transport had reported the loss already and did not report it again, so the client neither connected
+  anew nor failed. `ConnectAsync` returns false now, and a reconnection goes on with its next attempt.
+- **`Disconnect` on a client with auto-reconnect brought the connection back** (`Client`). The client took
+  its own close for a loss and connected again after the first delay, under the state `Disconnected`,
+  where nothing stopped it. The same state hid a reconnection whose attempt was lost during the
+  handshake, so `StopReconnectionAsync` did not stop that one either.
+
+### Changed
+
+- `Client.Blazor` 4.0.3 has no code change; its dependency floor moves to the fixed packages.
+
 ## [Client.WebSocket / Client.Tcp / Client.Pipes 4.0.1, Client.Blazor 4.0.2, Server 4.0.1 and the packages on it 4.0.1] - unreleased
 
 ### Fixed

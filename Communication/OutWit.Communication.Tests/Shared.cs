@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using OutWit.Communication.Security;
 using OutWit.Communication.Security.Aead;
 using OutWit.Communication.Security.Plain;
@@ -229,7 +230,7 @@ namespace OutWit.Communication.Tests
         /// Creates a client with auto-reconnection options.
         /// </summary>
         public static WitClient GetClientWithReconnection(TransportType transportType, SerializerType serializerType, 
-            string testName, Action<ReconnectionOptions> configureReconnection)
+            string testName, Action<ReconnectionOptions> configureReconnection, ILogger? logger = null)
         {
             var reconnectionOptions = new ReconnectionOptions();
             configureReconnection(reconnectionOptions);
@@ -240,7 +241,7 @@ namespace OutWit.Communication.Tests
                 GetSerializer(serializerType), 
                 new MessageSerializerMemoryPack(),
                 reconnectionOptions,
-                null, null);
+                logger, null);
         }
 
 
