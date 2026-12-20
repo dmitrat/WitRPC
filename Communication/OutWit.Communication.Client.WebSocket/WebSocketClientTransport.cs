@@ -54,13 +54,12 @@ namespace OutWit.Communication.Client.WebSocket
                 if (string.IsNullOrEmpty(Options.Url))
                     return false;
 
-                if(timeout == TimeSpan.Zero || timeout == TimeSpan.MaxValue)
-                    await Client.ConnectAsync(new Uri(Options.Url),  cancellationToken);
-                else 
-                {
-                    using var timeoutToken = new CancellationTokenSource(timeout);
-                    await Client.ConnectAsync(new Uri(Options.Url), timeoutToken.Token);
-                }
+                // The caller's token counts with a timeout as well as without one.
+                using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                if (timeout != TimeSpan.Zero && timeout != TimeSpan.MaxValue)
+                    limit.CancelAfter(timeout);
+
+                await client.ConnectAsync(new Uri(Options.Url), limit.Token);
 
                 // A new connection: its loss is reported once, whatever became of the one before.
                 Interlocked.Exchange(ref m_disposed, 0);

@@ -62,6 +62,9 @@ namespace OutWit.Communication.Client
         // no loss to come back from.
         private bool m_isClosing;
 
+        // The number of the connection attempt that was begun last.
+        private int m_attempt;
+
         private readonly Channel<byte[]> m_inbound = Channel.CreateUnbounded<byte[]>(
             new UnboundedChannelOptions { SingleReader = true });
 
@@ -128,7 +131,7 @@ namespace OutWit.Communication.Client
             Transport.Disconnected += OnServerDisconnected;
         }
 
-        private async Task<bool> ProcessInitialization(TimeSpan? timeout = null)
+        private async Task<bool> ProcessInitialization(TimeSpan timeout, CancellationToken cancellationToken)
         {
             if (IsInitialized)
                 return true;
@@ -139,8 +142,12 @@ namespace OutWit.Communication.Client
             try
             {
                 session = await ClientHandshakeRunner.RunAsync(Security,
-                    (message, wait) => SendMessageAsync(message, wait), PostMessageAsync,
+                    (message, wait) => SendMessageAsync(message, wait, cancellationToken), PostMessageAsync,
                     MessageSerializer, timeout, Logger).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception e)
             {
@@ -158,7 +165,7 @@ namespace OutWit.Communication.Client
             return true;
         }
 
-        private async Task<bool> ProcessAuthorization(TimeSpan? timeout = null)
+        private async Task<bool> ProcessAuthorization(TimeSpan timeout, CancellationToken cancellationToken)
         {
             if (IsAuthorized)
                 return true;
@@ -171,14 +178,18 @@ namespace OutWit.Communication.Client
                 Type = WitMessageType.Authorization,
                 Data = MessageSerializer.Serialize(new WitRequestAuthorization
                 {
-                    Token = await TokenProvider.GetToken()
+                    Token = await TokenProvider.GetToken().WaitAsync(cancellationToken)
                 })
             };
 
             WitMessage? responseMessage;
             try
             {
-                responseMessage = await SendMessageAsync(requestMessage, timeout);
+                responseMessage = await SendMessageAsync(requestMessage, timeout, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception e)
             {
@@ -220,6 +231,12 @@ namespace OutWit.Communication.Client
             return $"IsInitialized: {IsInitialized}, IsAuthorized: {IsAuthorized}, State: {ConnectionState}";
         }
 
+        /// <summary>
+        /// Connects to the server: the connection itself, the handshake and the authorization.
+        /// </summary>
+        /// <param name="timeout">How long to wait for the connection, and for each answer of the server after it.</param>
+        /// <param name="cancellationToken">Ends the attempt at any of its steps and closes the connection.</param>
+        /// <returns>True when the client is connected; false when it is not, a cancelled attempt included.</returns>
         public async Task<bool> ConnectAsync(TimeSpan timeout, CancellationToken cancellationToken)
         {
             ConnectionTimeout = timeout;
@@ -227,24 +244,45 @@ namespace OutWit.Communication.Client
             lock (m_stateLock)
                 m_isClosing = false;
 
-            if (!await ConnectTransportAsync(timeout, cancellationToken))
-                return false;
-
-            if (!await ProcessInitialization(timeout))
-                return false;
-
-            if (!await ProcessAuthorization(timeout))
-                return false;
-
-            return TryBeConnected();
+            return await TryConnectAsync(timeout, cancellationToken) && TryBeConnected();
         }
 
-        private Task<bool> ConnectTransportAsync(TimeSpan timeout, CancellationToken cancellationToken)
+        private async Task<bool> TryConnectAsync(TimeSpan timeout, CancellationToken cancellationToken)
         {
+            int attempt;
             lock (m_stateLock)
+            {
                 m_isLost = false;
+                attempt = ++m_attempt;
+            }
 
-            return Transport.ConnectAsync(timeout, cancellationToken);
+            bool isReady;
+            try
+            {
+                isReady = await Transport.ConnectAsync(timeout, cancellationToken)
+                          && await ProcessInitialization(timeout, cancellationToken)
+                          && await ProcessAuthorization(timeout, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                isReady = false;
+            }
+
+            if (!cancellationToken.IsCancellationRequested)
+                return isReady;
+
+            Logger?.LogDebug("The connection attempt was cancelled");
+
+            // Cut, not closed: a close waits for the server's answer, and nobody waits for this connection.
+            // The transport may hold the connection of a later attempt already, which is not this one's to cut.
+            bool isLatest;
+            lock (m_stateLock)
+                isLatest = attempt == m_attempt;
+
+            if (isLatest)
+                Transport.Dispose();
+
+            return false;
         }
 
         /// <summary>
@@ -265,7 +303,12 @@ namespace OutWit.Communication.Client
 
         public async Task<bool> ReconnectAsync(TimeSpan timeout, CancellationToken cancellationToken)
         {
-            await Disconnect();
+            lock (m_stateLock)
+                m_isClosing = true;
+
+            // A cancelled token does not wait for the server to answer the close.
+            await using (cancellationToken.Register(() => Transport.Dispose()))
+                await Disconnect();
 
             await Task.Delay(500, cancellationToken);
 
@@ -364,7 +407,7 @@ namespace OutWit.Communication.Client
             return await SendOnceAsync();
         }
 
-        private async Task<WitMessage?> SendMessageAsync(WitMessage message, TimeSpan? timeout = null)
+        private async Task<WitMessage?> SendMessageAsync(WitMessage message, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
         {
             timeout ??= Timeout;
 
@@ -401,9 +444,9 @@ namespace OutWit.Communication.Client
 
 
                 if (timeout != null && timeout != TimeSpan.Zero)
-                    return await pending.Task.WaitAsync(timeout.Value);
+                    return await pending.Task.WaitAsync(timeout.Value, cancellationToken);
 
-                return await pending.Task;
+                return await pending.Task.WaitAsync(cancellationToken);
             }
             finally
             {
@@ -514,24 +557,13 @@ namespace OutWit.Communication.Client
 
                     var timeout = ConnectionTimeout ?? TimeSpan.FromSeconds(30);
                     
-                    if (await ConnectTransportAsync(timeout, token) &&
-                        await ProcessInitialization(timeout) &&
-                        await ProcessAuthorization(timeout))
+                    // Stopped while the attempt was under way, it is cancelled and leaves no connection.
+                    if (await TryConnectAsync(timeout, token) && TryBeConnected())
                     {
-                        // Stopped while the attempt was under way: nobody wants the connection any more.
-                        if (token.IsCancellationRequested)
-                        {
-                            await Transport.Disconnect();
-                            break;
-                        }
-
-                        if (TryBeConnected())
-                        {
-                            Logger?.LogInformation($"Reconnection successful after {attempt} attempts");
-                            ReconnectionOptions.OnReconnected?.Invoke();
-                            Reconnected(this);
-                            return;
-                        }
+                        Logger?.LogInformation($"Reconnection successful after {attempt} attempts");
+                        ReconnectionOptions.OnReconnected?.Invoke();
+                        Reconnected(this);
+                        return;
                     }
                 }
                 catch (OperationCanceledException)
