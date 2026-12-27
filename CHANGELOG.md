@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 > **Note**: Since 2.3.1, package versions diverge per package family. Each section below lists the package versions it produced (verified against csproj `<Version>` values).
 
+## [Client 4.0.2] - unreleased
+
+### Fixed
+
+- **An answer that arrived just before the connection ended was thrown away.** What the transport brings is read in order
+  by one loop, but the end of the connection did not take its turn: it failed the calls in flight and dropped the session
+  while an answer could still wait to be read. A server that refuses a token answers and closes at once, so a refusal
+  ("Failed to authorize, Forbidden") was now and then reported as a lost connection ("Authorization request failed"), and
+  a call could fail though its answer had come. The end of a connection now stands in the same queue: what came before it
+  is read first, with the session it was sealed for, and only then the calls without an answer fail.
+- A step of the handshake that is read after the connection was lost is not kept for the next connection.
+
 ## [Client 4.0.1, Client.WebSocket 4.0.2, Client.Tcp 4.0.2, Client.Blazor 4.0.3] - unreleased
 
 ### Added
