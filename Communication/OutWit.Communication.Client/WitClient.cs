@@ -65,8 +65,13 @@ namespace OutWit.Communication.Client
         // The number of the connection attempt that was begun last.
         private int m_attempt;
 
-        private readonly Channel<byte[]> m_inbound = Channel.CreateUnbounded<byte[]>(
+        // What the transport brought, in order. A null stands where a connection was lost: what came before
+        // it is read first, because a server that refuses says so and closes at once.
+        private readonly Channel<byte[]?> m_inbound = Channel.CreateUnbounded<byte[]?>(
             new UnboundedChannelOptions { SingleReader = true });
+
+        // The lost connections whose place in the queue above is not reached yet, the oldest first.
+        private readonly ConcurrentQueue<LostConnection> m_lost = new();
 
         #endregion
 
@@ -158,8 +163,13 @@ namespace OutWit.Communication.Client
             if (session == null)
                 return false;
 
-            ResetSession(session);
-            IsInitialized = true;
+            // The last answer of the handshake may be read after the connection was lost.
+            if (!TryKeep(() => { ResetSession(session); IsInitialized = true; }))
+            {
+                session.Dispose();
+                Logger?.LogError("The connection was lost at the end of the secure-channel handshake");
+                return false;
+            }
 
             Logger?.LogDebug("Secure channel established: {Security}", session.Info);
             return true;
@@ -212,14 +222,20 @@ namespace OutWit.Communication.Client
                 return false;
             }
 
-            IsAuthorized = response.IsAuthorized;
-
-            if (IsAuthorized)
-                Logger?.LogDebug($"Authorization completed");
-            else
+            if (!response.IsAuthorized)
+            {
                 Logger?.LogError($"Failed to authorize, {response.Message}");
+                return false;
+            }
 
-            return IsAuthorized;
+            if (!TryKeep(() => IsAuthorized = true))
+            {
+                Logger?.LogError("The connection was lost at the end of the authorization");
+                return false;
+            }
+
+            Logger?.LogDebug($"Authorization completed");
+            return true;
         }
 
         #endregion
@@ -283,6 +299,22 @@ namespace OutWit.Communication.Client
                 Transport.Dispose();
 
             return false;
+        }
+
+        /// <summary>
+        /// Notes a step of the handshake, unless the connection it was made on is lost by now: the next
+        /// connection would take the step for its own.
+        /// </summary>
+        private bool TryKeep(Action step)
+        {
+            lock (m_stateLock)
+            {
+                if (m_isLost)
+                    return false;
+
+                step();
+                return true;
+            }
         }
 
         /// <summary>
@@ -614,7 +646,12 @@ namespace OutWit.Communication.Client
                 decryptedMessage = message;
             else
             {
+                // In this order: a loss is noted before the session is taken away. What stands in the queue
+                // before a lost connection's end was sealed for that connection.
                 var session = m_session;
+                if (m_lost.TryPeek(out var lost))
+                    session = lost.Session;
+
                 if (session == null)
                 {
                     Logger?.LogWarning("Dropping a {MessageType} message that arrived without a secure session", message.Type);
@@ -630,7 +667,10 @@ namespace OutWit.Communication.Client
                     // A record that does not open is terminal: the session cannot be trusted
                     // any further, so the connection goes, and reconnection starts afresh.
                     Logger?.LogError(e, "A message from the server failed to open; closing the connection");
-                    ResetSession(null);
+                    if (Interlocked.CompareExchange(ref m_session, null, session) != session)
+                        return;
+
+                    session.Dispose();
                     _ = Transport.Disconnect();
                     return;
                 }
@@ -672,8 +712,36 @@ namespace OutWit.Communication.Client
             while (await m_inbound.Reader.WaitToReadAsync().ConfigureAwait(false))
             {
                 while (m_inbound.Reader.TryRead(out byte[]? data))
-                    await ProcessInboundFrameAsync(data);
+                {
+                    if (data != null)
+                        await ProcessInboundFrameAsync(data);
+                    else
+                        EndLostConnection();
+                }
             }
+        }
+
+        /// <summary>
+        /// Takes the session away and marks in the queue where the connection ended. The calls in flight
+        /// fail when the loop comes to that place, so an answer that arrived before the end is still read.
+        /// </summary>
+        private void MarkLostConnection()
+        {
+            var lost = new LostConnection(m_session);
+            m_lost.Enqueue(lost);
+            Interlocked.CompareExchange(ref m_session, null, lost.Session);
+
+            // After the session: a call that could still be sealed is in the list already.
+            lost.Pending = PendingRequests.Values.ToArray();
+
+            if (!m_inbound.Writer.TryWrite(null))
+                EndLostConnection();
+        }
+
+        private void EndLostConnection()
+        {
+            if (m_lost.TryDequeue(out var lost))
+                lost.End();
         }
 
         private async Task ProcessInboundFrameAsync(byte[] data)
@@ -705,15 +773,12 @@ namespace OutWit.Communication.Client
                                && ReconnectionOptions.Enabled && ReconnectionOptions.ReconnectOnDisconnect;
             }
 
-            // The responses to anything still in flight died with the connection;
-            // fail those calls now rather than letting them wait forever.
-            foreach (var pending in PendingRequests.Values)
-                pending.TrySetException(new WitExceptionTransport("Connection was lost before a response arrived"));
-            PendingRequests.Clear();
-            
             IsInitialized = false;
             IsAuthorized = false;
-            ResetSession(null);
+
+            // The responses to anything still in flight died with the connection, but for those that are here
+            // and not read yet; the rest of the calls fail rather than wait forever.
+            MarkLostConnection();
 
             Disconnected(sender);
 
