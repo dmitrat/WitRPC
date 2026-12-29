@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 > **Note**: Since 2.3.1, package versions diverge per package family. Each section below lists the package versions it produced (verified against csproj `<Version>` values).
 
+## [Communication 4.0.1, Server 4.0.2 and the packages on it 4.0.2] - unreleased
+
+### Fixed
+
+- **A REST call ran with 0 where the argument was no such number** (`Server.Rest`). `?pieces=1.5`,
+  `?pieces=99999999999` or a body with `"seven"`, `"3"`, `1.5` or `null` for an `int` was answered with 200,
+  and the service had been called with the type's default; a string or an object that did not read became
+  null. Such an argument is now refused with 400 and its name, as the README always said, and the service is
+  not called. A caller that sent numbers in quotes or `null` for a number got 0 before and gets 400 now.
+- **An enum in a query never arrived** (`Server.Rest`). `?day=Friday` and `?day=5`, which is what `Client.Rest`
+  sends in GET mode, both became the enum's first value. Both read now.
+- **The same for JSON parameters over every other transport** (`OutWit.Communication`). An argument that came
+  and did not read, where the parameter cannot be null, is answered with `BadRequest` and the parameter's name
+  instead of a call with the default. An argument with no bytes is not refused: that is how a client sends a
+  `CancellationToken`. Not covered: MemoryPack, MessagePack and ProtoBuf, whose readers in `OutWit.Common.*`
+  answer with the default themselves.
+- **A server that was disposed could leave a client connected to nobody** (`Server`). It stopped hearing of
+  new clients before it stopped the listener, so a client accepted in between was in no list and nothing
+  closed it. Over TCP that was most of the clients that connected at that moment, over pipes some.
+  The listener now stops first.
+- **Two events of one name shared one contract** (`OutWit.Communication`). With a service registered as its
+  class, an event that hides one of its base class gave its contract to both or took the other's, and the
+  clients of one of them never heard it. Each event keeps its own.
+
+### Changed
+
+- `PROTOCOL-4-vectors.json` holds three records in each direction instead of one: the first, the second and
+  number 258. The first alone said nothing of the nonce, because its number is 0. Nothing on the wire changed.
+- `Server.WebSocket` / `Server.Tcp` / `Server.Pipes` / `Server.MMF` / `Server.DependencyInjection` /
+  `InterProcess.Agent` 4.0.2 have no code change; their dependency floor moves to the fixed `Server`.
+
 ## [Client 4.0.2] - unreleased
 
 ### Fixed
