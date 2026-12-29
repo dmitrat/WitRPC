@@ -687,13 +687,15 @@ namespace OutWit.Communication.Server
 
             m_isDisposed = true;
 
-            TransportFactory.NewClientConnected -= OnNewClientConnected;
             RequestProcessor.Callback -= OnCallback;
 
             if (DiscoveryServer != null)
                 DiscoveryServer.DiscoveryMessageRequested -= OnDiscoveryMessageRequested;
 
+            // The listener goes first and the subscription after it: a client accepted while the
+            // listener stops still has to be known here, or nobody would ever close it.
             StopWaitingForConnection();
+            TransportFactory.NewClientConnected -= OnNewClientConnected;
 
             foreach (var info in m_connections.Values)
             {

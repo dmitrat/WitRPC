@@ -24,7 +24,6 @@ namespace OutWit.Communication.Processors
         #region Fields
 
         private readonly Dictionary<long, MethodInfo> m_methodsById = new();
-        private readonly Dictionary<string, long> m_eventContractIds = new();
 
         private readonly long m_contractId;
 
@@ -83,8 +82,8 @@ namespace OutWit.Communication.Processors
         {
             foreach (EventInfo info in typeof(TService).GetAllEvents())
             {
-                info.AddEventHandler(Service,  info.CreateUniversalHandler(this, HandleEvent));
-                m_eventContractIds[info.Name] = GetEventContractId(info);
+                var source = new EventSource(this, GetEventContractId(info));
+                info.AddEventHandler(Service, info.CreateUniversalHandler(source, HandleEvent));
             }
         }
 
@@ -151,6 +150,10 @@ namespace OutWit.Communication.Processors
 
                 parameters = request.GetParameters(Serializer);
             }
+
+            var refusal = request.RefuseUnreadable(method, parameters);
+            if (refusal != null)
+                return refusal;
 
             try
             {
@@ -222,8 +225,10 @@ namespace OutWit.Communication.Processors
 
         #region Static
 
-        private static void HandleEvent(RequestProcessor<TService> sender, string eventName, object[] parameters)
+        private static void HandleEvent(EventSource source, string eventName, object[] parameters)
         {
+            RequestProcessor<TService> sender = source.Owner;
+
             if(sender.Serializer == null)
                 return;
 
@@ -253,9 +258,7 @@ namespace OutWit.Communication.Processors
             // proxies on one channel delivers it to the right one even when
             // event names collide across services -- the contract that declares
             // the event, not necessarily the type the service was registered as.
-            request.ContractId = sender.m_eventContractIds.TryGetValue(eventName, out long contractId)
-                ? contractId
-                : sender.m_contractId;
+            request.ContractId = source.ContractId;
 
             sender.RaiseCallback(request);
         }
@@ -269,6 +272,27 @@ namespace OutWit.Communication.Processors
         private bool IsStrongAssemblyMatch { get; }
         
         private IMessageSerializer? Serializer { get; set; }
+
+        #endregion
+
+        #region Nested Types
+
+        /// <summary>
+        /// Binds one event to its contract id. Not kept by the event's name: a class can have
+        /// two events of one name, one of them hidden, each of another contract.
+        /// </summary>
+        private sealed class EventSource
+        {
+            public EventSource(RequestProcessor<TService> owner, long contractId)
+            {
+                Owner = owner;
+                ContractId = contractId;
+            }
+
+            public RequestProcessor<TService> Owner { get; }
+
+            public long ContractId { get; }
+        }
 
         #endregion
     }

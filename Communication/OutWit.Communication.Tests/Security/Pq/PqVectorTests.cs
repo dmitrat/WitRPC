@@ -12,7 +12,9 @@ namespace OutWit.Communication.Tests.Security.Pq
     /// The known-answer vectors of PROTOCOL-4.md, section 8, in <c>PROTOCOL-4-vectors.json</c> at
     /// the repository root. Each vector runs a handshake from fixed seeds and records every value
     /// another implementation must reproduce from the shared secret and the frames: the Finished
-    /// values, the traffic keys and IVs, the session id and the first record in each direction.
+    /// values, the traffic keys and IVs, the session id and three records in each direction: the
+    /// first, the second and one whose number takes two bytes. The first alone says nothing of the
+    /// nonce, because its number is 0 and the IV stays as it is.
     /// Set WITRPC_REGENERATE_VECTORS=1 to rewrite the file after a deliberate change.
     /// </summary>
     [TestFixture]
@@ -21,6 +23,11 @@ namespace OutWit.Communication.Tests.Security.Pq
         #region Constants
 
         private const string FILE_NAME = "PROTOCOL-4-vectors.json";
+
+        /// <summary>
+        /// 0x0102, counted from 0: its two bytes differ, so their order shows too.
+        /// </summary>
+        private const int LATE_RECORD = 258;
 
         private static readonly Guid MESSAGE_ID = Guid.Parse("00112233-4455-6677-8899-aabbccddeeff");
 
@@ -87,10 +94,8 @@ namespace OutWit.Communication.Tests.Security.Pq
             using var schedule = new PqKeySchedule(sharedSecret, helloFrame, serverHello.Core);
             var keys = schedule.DeriveTraffic(serverHello.Identity, serverHello.Finished, finish.Send!);
 
-            var clientRecord = await finish.Session!.SealAsync(WitMessageType.Request, MESSAGE_ID, MESSAGE, CancellationToken.None);
-            var serverRecord = await done.Session!.SealAsync(WitMessageType.Request, MESSAGE_ID, MESSAGE, CancellationToken.None);
-
-            Assert.That(await done.Session.OpenAsync(WitMessageType.Request, MESSAGE_ID, clientRecord, CancellationToken.None), Is.EqualTo(MESSAGE));
+            var clientRecords = await SealAsync(finish.Session!, done.Session!);
+            var serverRecords = await SealAsync(done.Session!, finish.Session!);
 
             return new JsonObject
             {
@@ -110,9 +115,32 @@ namespace OutWit.Communication.Tests.Security.Pq
                 ["message_type"] = (int)WitMessageType.Request,
                 ["message_id"] = MESSAGE_ID.ToString(),
                 ["message_data"] = Hex(MESSAGE),
-                ["client_first_record"] = Hex(clientRecord!),
-                ["server_first_record"] = Hex(serverRecord!)
+                ["client_first_record"] = Hex(clientRecords[0]),
+                ["server_first_record"] = Hex(serverRecords[0]),
+                ["client_second_record"] = Hex(clientRecords[1]),
+                ["server_second_record"] = Hex(serverRecords[1]),
+                ["late_record_number"] = LATE_RECORD,
+                ["client_late_record"] = Hex(clientRecords[LATE_RECORD]),
+                ["server_late_record"] = Hex(serverRecords[LATE_RECORD])
             };
+        }
+
+        /// <summary>
+        /// Seals the message once for every record number up to <see cref="LATE_RECORD"/> and opens
+        /// each at the other end.
+        /// </summary>
+        private static async Task<IReadOnlyList<byte[]>> SealAsync(ISecureSession sender, ISecureSession receiver)
+        {
+            var records = new List<byte[]>();
+
+            for (int i = 0; i <= LATE_RECORD; i++)
+            {
+                var record = await sender.SealAsync(WitMessageType.Request, MESSAGE_ID, MESSAGE, CancellationToken.None);
+                Assert.That(await receiver.OpenAsync(WitMessageType.Request, MESSAGE_ID, record, CancellationToken.None), Is.EqualTo(MESSAGE));
+                records.Add(record!);
+            }
+
+            return records;
         }
 
         private static SecureRandom Seeded(byte seed)
