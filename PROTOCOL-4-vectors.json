@@ -19,7 +19,12 @@
       "message_id": "00112233-4455-6677-8899-aabbccddeeff",
       "message_data": "5769745250432034",
       "client_first_record": "0000000000000000d2f22788059b10486e884da1672e7f136792701d01090f19d4",
-      "server_first_record": "000000000000000098d874d91a7bdf42300484bd32c7e6098d55130920bda71cb7"
+      "server_first_record": "000000000000000098d874d91a7bdf42300484bd32c7e6098d55130920bda71cb7",
+      "client_second_record": "000000000000000105f4ee48b9f3879dae856a385d7c5b2142c9e019029afbad9e",
+      "server_second_record": "00000000000000013b2394b4de8fc8216029f675d8c01a206ce7de71bda3a8a7e3",
+      "late_record_number": 258,
+      "client_late_record": "000000000000010238d0a89d84afa081d753311945f9ff0673671ff62730c44f80",
+      "server_late_record": "0000000000000102f9517301633ff34928f2fd9f34cf8cbed1adcbcc67bf3dfbd7"
     },
     {
       "suite": "X25519MLKEM768",
@@ -39,7 +44,12 @@
       "message_id": "00112233-4455-6677-8899-aabbccddeeff",
       "message_data": "5769745250432034",
       "client_first_record": "00000000000000002ff573176d2eca52bafc51da726c5384225b57c86f26e1a564",
-      "server_first_record": "000000000000000034951fc443886570828d2de10e427e836fb35cb429cfb87234"
+      "server_first_record": "000000000000000034951fc443886570828d2de10e427e836fb35cb429cfb87234",
+      "client_second_record": "0000000000000001f1eb8317f9c41784167613ddcfb9c457c102ca15c5ee054d9c",
+      "server_second_record": "000000000000000163a989b86dae2fd193809e774d115150a8f24532c48fe4fc02",
+      "late_record_number": 258,
+      "client_late_record": "0000000000000102fd935420d6b0c2f22aa576e0a3b0e8f49210c931ea67be4b85",
+      "server_late_record": "00000000000001022edeb6a938bacd91bb25447e115f26c73352e1a6ca8a7aaeb5"
     }
   ]
 }
