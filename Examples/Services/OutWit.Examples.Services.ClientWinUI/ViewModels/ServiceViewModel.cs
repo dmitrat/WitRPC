@@ -12,7 +12,6 @@ using System.Windows.Input;
 using Microsoft.Extensions.Logging;
 using OutWit.Common.Aspects;
 using OutWit.Common.Logging;
-using OutWit.Common.ProtoBuf;
 using OutWit.Communication.Client;
 using OutWit.Communication.Client.WebSocket.Utils;
 using OutWit.Communication.Interfaces;
