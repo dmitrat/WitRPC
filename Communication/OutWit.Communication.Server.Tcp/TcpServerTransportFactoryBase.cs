@@ -100,19 +100,22 @@ namespace OutWit.Communication.Server.Tcp
             {
             }
 
-            try
-            {
-                listener?.Stop();
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-
+            // The loop ends before its socket is closed. A client the system has taken already is lost
+            // when the socket goes first: the accept fails, nobody gets the connection and nobody
+            // closes it. The token alone ends a waiting accept.
             try
             {
                 acceptLoopTask?.GetAwaiter().GetResult();
             }
             catch (Exception)
+            {
+            }
+
+            try
+            {
+                listener?.Stop();
+            }
+            catch (ObjectDisposedException)
             {
             }
 

@@ -295,6 +295,9 @@ namespace OutWit.Communication.Tests.Connections
 
             // The connection loop handles one request at a time and waits for its response
             // to be written, so only one response is queued at once; none is refused.
+            // The first response has to be the frame that is stuck: a callback that got there
+            // before it would leave the queue, and the second callback would find room.
+            Assert.That(transport.WaitForBlockedWrites(1, WAIT), Is.True, "the first response reached the transport and blocked");
             context.Processor.InvokeCallback(new WitRequest { MethodName = "c1" });
             context.Processor.InvokeCallback(new WitRequest { MethodName = "c2" });
             transport.Release();

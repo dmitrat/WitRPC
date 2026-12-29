@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   new clients before it stopped the listener, so a client accepted in between was in no list and nothing
   closed it. Over TCP that was most of the clients that connected at that moment, over pipes some.
   The listener now stops first.
+- **A client that the system took while the TCP listener stopped was lost** (`Server.Tcp`). The socket was closed
+  before the accept loop had ended; an accept that had just succeeded then failed, and the connection stayed open
+  with no owner until the garbage collector found it. Met on a busy machine only. The loop now ends first.
 - **Two events of one name shared one contract** (`OutWit.Communication`). With a service registered as its
   class, an event that hides one of its base class gave its contract to both or took the other's, and the
   clients of one of them never heard it. Each event keeps its own.
@@ -35,7 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `PROTOCOL-4-vectors.json` holds three records in each direction instead of one: the first, the second and
   number 258. The first alone said nothing of the nonce, because its number is 0. Nothing on the wire changed.
-- `Server.WebSocket` / `Server.Tcp` / `Server.Pipes` / `Server.MMF` / `Server.DependencyInjection` /
+- `Server.WebSocket` / `Server.Pipes` / `Server.MMF` / `Server.DependencyInjection` /
   `InterProcess.Agent` 4.0.2 have no code change; their dependency floor moves to the fixed `Server`.
 
 ## [Client 4.0.2] - unreleased
