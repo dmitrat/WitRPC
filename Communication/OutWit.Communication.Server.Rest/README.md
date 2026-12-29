@@ -100,9 +100,11 @@ Content-Type: application/json
 
 -   Names are matched to the method's parameter names case-insensitively; `param1`, `param2`, ... are accepted as positional aliases. A JSON object whose keys match no parameter is taken positionally, in document order.
 -   Every argument is bound against the method's **declared parameter type** -- a nested object becomes your DTO, `null` becomes a null argument, a missing optional argument is null. No type names, no encoding, no envelope.
+-   An argument that does not read as that type is refused with `400`, and the error names it; the service is not called. That goes for `"3"`, `1.5`, `99999999999` or `null` where the contract says `int`. In a JSON body an enum is its number.
+-   A `CancellationToken` of the contract does not travel: send `null` in its place, and the service gets one that is never cancelled.
 -   Overloads resolve by name and argument count.
 
-**`GET {base}/{MethodName}?name=value&...`** for simple arguments (query values by parameter name or `param1=...`). Strings, enums, GUIDs and dates are taken verbatim; numbers and booleans must parse; anything else must be JSON (`?number={"A":2,"B":3}`, URL-encoded).
+**`GET {base}/{MethodName}?name=value&...`** for simple arguments (query values by parameter name or `param1=...`). Strings, GUIDs and dates are taken verbatim; an enum goes by its name or its number; numbers and booleans must parse; anything else must be JSON (`?number={"A":2,"B":3}`, URL-encoded).
 
 **The reply is the return value as plain JSON** -- `"hello"`, `42`, `{"A":6,"B":9}` -- with `200`; a `void` method answers `204 No Content`. Errors carry an HTTP status and a small JSON object:
 

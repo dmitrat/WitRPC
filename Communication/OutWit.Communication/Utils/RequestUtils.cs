@@ -120,6 +120,36 @@ namespace OutWit.Communication.Utils
             return result;
         }
 
+        /// <summary>
+        /// Looks for an argument that came and did not read, where the parameter cannot be
+        /// null. The serializers answer what they cannot read with null, and reflection makes
+        /// the type's default out of that: the method would run with a value nobody sent.
+        /// An argument with no bytes at all is not one of them: that is how a client sends
+        /// what does not serialize, a cancellation token for one.
+        /// </summary>
+        /// <param name="me">The request.</param>
+        /// <param name="method">The method it is for.</param>
+        /// <param name="parameters">The arguments as they were read.</param>
+        /// <returns>The refusal that names the parameter, or null when there is nothing to refuse.</returns>
+        internal static WitResponse? RefuseUnreadable(this WitRequest me, MethodInfo method, IReadOnlyList<object?>? parameters)
+        {
+            if (parameters == null)
+                return null;
+
+            var declared = method.GetParameters();
+
+            for (int i = 0; i < Math.Min(declared.Length, parameters.Count); i++)
+            {
+                var type = declared[i].ParameterType;
+
+                if (parameters[i] == null && me.Parameters[i]?.Length > 0 &&
+                    type.IsValueType && Nullable.GetUnderlyingType(type) == null)
+                    return WitResponse.BadRequest($"Argument '{declared[i].Name}' of {method.Name} does not read as {type.Name}");
+            }
+
+            return null;
+        }
+
         public static WitRequest? GetRequest(this byte[]? data, IMessageSerializer serializer)
         {
             if (data == null)

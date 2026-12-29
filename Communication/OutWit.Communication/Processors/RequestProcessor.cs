@@ -151,6 +151,10 @@ namespace OutWit.Communication.Processors
                 parameters = request.GetParameters(Serializer);
             }
 
+            var refusal = request.RefuseUnreadable(method, parameters);
+            if (refusal != null)
+                return refusal;
+
             try
             {
                 var returnType = method.ReturnType;

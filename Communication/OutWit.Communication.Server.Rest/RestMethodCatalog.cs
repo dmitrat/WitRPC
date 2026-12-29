@@ -6,8 +6,11 @@ using System.Net;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using OutWit.Common.Reflection;
+using OutWit.Communication.Interfaces;
 using OutWit.Communication.Requests;
+using OutWit.Communication.Serializers;
 using OutWit.Communication.Utils;
 
 namespace OutWit.Communication.Server.Rest
@@ -19,13 +22,22 @@ namespace OutWit.Communication.Server.Rest
     /// <see cref="WitRequest"/> the shared request processor dispatches. Every
     /// argument is bound against the method's declared parameter type, so a
     /// caller writes <c>{"message":"hello","count":3}</c> and nothing else: no
-    /// envelope, no type names, no encoding.
+    /// envelope, no type names, no encoding. An argument that does not read as that
+    /// type is refused here, by name: the processor would have called the service
+    /// with the type's default instead.
     /// </summary>
     public sealed class RestMethodCatalog
     {
         #region Constants
 
         private const string POSITIONAL_PREFIX = "param";
+
+        private const int LONGEST_SHOWN_VALUE = 100;
+
+        /// <summary>
+        /// The one the processor reads the arguments with: what reads here reads there.
+        /// </summary>
+        private static readonly IMessageSerializer SERIALIZER = new MessageSerializerJson();
 
         #endregion
 
@@ -101,9 +113,9 @@ namespace OutWit.Communication.Server.Rest
 
         /// <summary>
         /// Binds a query string to a method. Values are plain text and are
-        /// interpreted against the declared parameter type: strings, enums, GUIDs
-        /// and dates are taken verbatim, numbers and booleans must parse, and
-        /// anything else must be JSON.
+        /// interpreted against the declared parameter type: strings, GUIDs and dates
+        /// are taken verbatim, an enum by its name or its number, and anything else
+        /// must be JSON.
         /// </summary>
         /// <param name="methodName">The last URL segment.</param>
         /// <param name="query">The parsed query string.</param>
@@ -170,47 +182,80 @@ namespace OutWit.Communication.Server.Rest
                    (method.Name.StartsWith("add_", StringComparison.Ordinal) || method.Name.StartsWith("remove_", StringComparison.Ordinal));
         }
 
+        /// <summary>
+        /// The argument as the JSON payload the processor reads. An empty payload is a
+        /// null argument.
+        /// </summary>
         private static bool TryToJson(RestArgument argument, ParameterInfo parameter, out byte[] json, out string? error)
         {
+            json = Array.Empty<byte>();
             error = null;
 
-            // A JSON value goes through as it is; JSON null is an empty payload,
-            // which the processor turns into a null argument.
-            if (argument.Json != null)
-            {
-                json = argument.Json.Value.ValueKind == JsonValueKind.Null
-                    ? Array.Empty<byte>()
-                    : Encoding.UTF8.GetBytes(argument.Json.Value.GetRawText());
+            // A cancellation token does not travel: the service gets one that is never cancelled.
+            if (parameter.ParameterType == typeof(CancellationToken))
                 return true;
-            }
 
-            string text = argument.Text ?? "";
-            var type = Nullable.GetUnderlyingType(parameter.ParameterType) ?? parameter.ParameterType;
+            var optionalType = Nullable.GetUnderlyingType(parameter.ParameterType);
+            var type = optionalType ?? parameter.ParameterType;
 
-            if (IsTextual(type))
+            bool isNull = argument.Json != null
+                ? argument.Json.Value.ValueKind == JsonValueKind.Null
+                : IsNullText(argument.Text ?? "", type, optionalType != null);
+
+            if (isNull)
             {
-                json = JsonSerializer.SerializeToUtf8Bytes(text);
-                return true;
+                if (optionalType != null || !type.IsValueType)
+                    return true;
             }
-
-            if (TryParseJson(text, out JsonValueKind kind))
+            else
             {
-                bool acceptable = IsNumeric(type)
-                    ? kind == JsonValueKind.Number || kind == JsonValueKind.Null
-                    : type == typeof(bool)
-                        ? kind == JsonValueKind.True || kind == JsonValueKind.False || kind == JsonValueKind.Null
-                        : true;
+                byte[]? payload = argument.Json != null
+                    ? Encoding.UTF8.GetBytes(argument.Json.Value.GetRawText())
+                    : TextToJson(argument.Text ?? "", type);
 
-                if (acceptable)
+                // The serializer answers what it cannot read with null.
+                if (payload != null && SERIALIZER.Deserialize(payload, parameter.ParameterType) != null)
                 {
-                    json = kind == JsonValueKind.Null ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(text);
+                    json = payload;
                     return true;
                 }
             }
 
-            json = Array.Empty<byte>();
-            error = $"Argument '{parameter.Name}' is not a valid {type.Name}: '{text}'";
+            error = $"Argument '{parameter.Name}' is not a valid {type.Name}: {Shown(argument)}";
             return false;
+        }
+
+        /// <summary>
+        /// Whether a query value stands for null. The word <c>null</c> does, which is also what
+        /// <c>Client.Rest</c> sends, except for a string; so does an empty value for an optional
+        /// GUID, date or enum.
+        /// </summary>
+        private static bool IsNullText(string text, Type type, bool isOptional)
+        {
+            return IsTextual(type)
+                ? isOptional && (text.Length == 0 || text == "null")
+                : TryParseJson(text, out JsonValueKind kind) && kind == JsonValueKind.Null;
+        }
+
+        /// <summary>
+        /// A query value as JSON, or null when it cannot be any.
+        /// </summary>
+        private static byte[]? TextToJson(string text, Type type)
+        {
+            // In JSON an enum is its number, unless its type says otherwise.
+            if (type.IsEnum)
+                return Enum.TryParse(type, text, true, out object? value) ? SERIALIZER.Serialize(value!, type) : null;
+
+            if (IsTextual(type))
+                return JsonSerializer.SerializeToUtf8Bytes(text);
+
+            return TryParseJson(text, out _) ? Encoding.UTF8.GetBytes(text) : null;
+        }
+
+        private static string Shown(RestArgument argument)
+        {
+            string text = argument.Json?.GetRawText() ?? $"'{argument.Text}'";
+            return text.Length <= LONGEST_SHOWN_VALUE ? text : $"{text.Substring(0, LONGEST_SHOWN_VALUE)}...";
         }
 
         private static bool IsTextual(Type type)
@@ -218,13 +263,6 @@ namespace OutWit.Communication.Server.Rest
             return type == typeof(string) || type == typeof(char) || type == typeof(Guid) ||
                    type == typeof(DateTime) || type == typeof(DateTimeOffset) || type == typeof(TimeSpan) ||
                    type == typeof(Uri) || type.IsEnum;
-        }
-
-        private static bool IsNumeric(Type type)
-        {
-            return type == typeof(int) || type == typeof(long) || type == typeof(short) || type == typeof(byte) ||
-                   type == typeof(uint) || type == typeof(ulong) || type == typeof(ushort) || type == typeof(sbyte) ||
-                   type == typeof(double) || type == typeof(float) || type == typeof(decimal);
         }
 
         private static bool TryParseJson(string text, out JsonValueKind kind)
