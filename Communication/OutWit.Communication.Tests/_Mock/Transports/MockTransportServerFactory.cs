@@ -14,6 +14,11 @@ namespace OutWit.Communication.Tests.Mock.Transports
 
         public event TransportFactoryEventHandler NewClientConnected = delegate { };
 
+        /// <summary>
+        /// The listener is told to stop and has not stopped yet.
+        /// </summary>
+        public event Action Stopping = delegate { };
+
         #endregion
 
         #region Functions
@@ -39,6 +44,10 @@ namespace OutWit.Communication.Tests.Mock.Transports
 
         public void StopWaitingForConnection()
         {
+            if (!IsStarted)
+                return;
+
+            Stopping();
             IsStarted = false;
         }
 
